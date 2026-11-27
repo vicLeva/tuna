@@ -222,7 +222,8 @@ if (( ${#FAILED[@]} )); then
 fi
 echo "[smoke] all good. The harness is wired up correctly."
 echo ""
-echo "Next: point DATA_ROOT at the real collections (README.md, \"Input data\")"
-echo "and run:  ROOT=<somewhere> DATA_ROOT=<real data> bash run_paper_suite.sh"
+echo "Next: download the real collections, then measure them:"
+echo "  DATA_ROOT=<real data> bash fetch_data.sh        # prints a plan first"
+echo "  DATA_ROOT=<real data> bash run_paper_suite.sh"
 [[ -n "$KEEP" ]] && { echo ""; echo "[smoke] kept $SMOKE_HOME"; exit 0; }
 rm -rf "$SMOKE_HOME"

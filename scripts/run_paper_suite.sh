@@ -245,8 +245,8 @@ if (( total == 0 )); then
     echo "[suite] WARNING: every experiment measured nothing."
     echo "        The usual cause is DATA_ROOT not holding the expected tree."
     echo "        DATA_ROOT=$DATA_ROOT"
-    echo "        See README.md (\"Input data\") for the layout, and run"
-    echo "        'TUNA=<binary> bash smoke_test.sh' to check the harness itself."
+    echo "        Build it with 'DATA_ROOT=$DATA_ROOT bash fetch_data.sh', and"
+    echo "        run 'TUNA=<binary> bash smoke_test.sh' to check the harness itself."
 fi
 
 echo "finished     : $(date -Is)" >> "$INFO"

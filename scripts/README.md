@@ -9,6 +9,7 @@ along with the ad-hoc scripts that preceded this directory.
 
 | file | what it measures | what it feeds in the paper |
 |---|---|---|
+| `fetch_data.sh` | nothing. Downloads the eight collections and writes the `fof.list` files the rest of the directory reads | — |
 | `run_paper_suite.sh` | **every experiment the paper reports, in one invocation.** Runs the big-data matrix over both k values and both budgets. | all of the below |
 | `bench_common.sh` | shared machinery: tool runners, timing, guards. Sourced, not run. | — |
 | `bench_all_datasets.sh` | one file at a time, then each collection whole, across five collections (tuna, KMC, FastK) | `fig:all_datasets` and `fig:all_datasets_full` |
@@ -39,13 +40,59 @@ It builds a miniature copy of the dataset tree described below, runs every
 experiment against it, and checks that each produced rows with `status=ok`. It
 says nothing about performance, since the inputs are a few hundred kB of random
 sequence. It answers only "is my setup correct", which is the question worth
-settling before starting a two-day run.
+settling before starting a two-day run. Once it passes, `fetch_data.sh` below
+downloads the real collections.
 
 ## Input data
 
-Every script finds its inputs under `$DATA_ROOT`, in this layout. Each
-`fof.list` is a newline-separated list of absolute paths to the files of that
-collection, and the directory names are what the scripts look for:
+`fetch_data.sh` downloads every collection and writes the file lists the other
+scripts read. Start with the plan, which downloads nothing:
+
+```bash
+DATA_ROOT=/scratch/collections bash fetch_data.sh
+```
+
+It prints what each collection costs and waits for a yes. The whole set is
+about 800 GB and 614 GB of that is one collection, so narrowing it is usually
+the right move:
+
+```bash
+# the two cheapest, ~25 GB
+ONLY_DATASETS="ecoli gut" YES=1 bash fetch_data.sh
+
+# everything bench_all_datasets.sh needs, ~190 GB
+ONLY_DATASETS="ecoli salmonella gut human tara" YES=1 bash fetch_data.sh
+
+# the coverage sweep's one file, 2.5 GB
+ONLY_DATASETS="humanr" YES=1 bash fetch_data.sh
+```
+
+Every download resumes. A file already there at its full size is skipped, a
+partial one is continued, and re-running after an interruption or after
+widening `ONLY_DATASETS` costs only what is missing. Other settings:
+
+| variable | effect |
+|---|---|
+| `DATA_ROOT` | where the tree goes (default `$BENCH_HOME/data`) |
+| `ONLY_DATASETS` | subset of `ecoli salmonella gut human tara gallus human3 humanr` |
+| `JOBS` | parallel downloads, default 4 |
+| `YES=1` | skip the confirmation |
+| `MANIFEST_ONLY=1` | resolve every URL into `$DATA_ROOT/urls.tsv` and download nothing, for handing the list to a transfer tool |
+| `FOF_ONLY=1` | rebuild the file lists from what is already on disk |
+| `KEEP_ARCHIVES=1` | keep the Ecoli and HumGut archives after extraction |
+| `N_SALMONELLA`, `N_GUT`, `N_HUMAN` | how much of the three large public sets to take (25000, 10000, 30 samples) |
+
+Two of the eight collections cannot be reproduced exactly any more, and the
+script says so when it runs: HumGut v1 has been replaced by HumGut2 on its
+server, so the Gut genomes are not the same 10000, and the record of which 30
+HPRC samples made up Human is incomplete, so it takes the first 30. The other
+six are named accessions or a single archive and come back identical. The
+Salmonella subset is recovered exactly, by intersecting the ENA 661k
+collection with ENA's Salmonella enterica samples and taking the first 25000
+in sorted order, which starts at `SAMD00002684` as the paper's run did.
+
+The tree it builds is what every script looks for, and the directory names
+matter:
 
 ```
 $DATA_ROOT/
@@ -60,8 +107,9 @@ $DATA_ROOT/
   dataset_reads_humanr/SRR622461_1.fastq.gz  HumanR, the coverage sweep's source
 ```
 
-A dataset whose `fof.list` is missing is skipped with a `[skip]` line rather
-than failing the run, so a partial tree measures whatever it has. The main
+Each `fof.list` is a newline-separated list of absolute paths. A dataset whose
+`fof.list` is missing is skipped with a `[skip]` line rather than failing the
+run, so a partial tree measures whatever it has. The main
 [README](../README.md#datasets) says where each collection comes from and how
 many files the paper takes from it. Salmonella is the one collection reading a
 different list in each pass, the per-file sample from `fof.list` and the whole
@@ -71,7 +119,7 @@ collection from `fof_150k.list`.
 
 ```bash
 export BENCH_HOME=/scratch/tuna_bench     # results and data live under here
-export DATA_ROOT=/scratch/collections     # or point this at the real tree
+export DATA_ROOT=/scratch/collections     # the tree fetch_data.sh built
 export TUNA=../build/tuna
 export KMC=.../kmc  KMC_DUMP=.../kmc_dump
 export FASTK=.../FastK  TABEX=.../Tabex

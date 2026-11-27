@@ -375,6 +375,13 @@ experiment, documented in [`scripts/README.md`](scripts/README.md). They share
 `bench_common.sh` and are resumable: anything already in the output CSV is
 skipped, so an interrupted run continues where it stopped.
 
+[`scripts/fetch_data.sh`](scripts/fetch_data.sh) downloads the collections
+above and writes the file lists the experiments read. Run it with no arguments
+first: it prints what each collection costs and downloads nothing until told
+to. The whole set is about 800 GB, so `ONLY_DATASETS` is usually how you want
+to call it. Downloads resume, so an interrupted run continues where it
+stopped.
+
 ### Results
 
 Median wall time per file, each file counted in its own run, each tool writing
