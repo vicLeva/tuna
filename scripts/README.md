@@ -1,22 +1,25 @@
 # scripts/ — benchmark suite for the tuna paper
 
-These are the scripts the published numbers come from. Earlier, ad-hoc versions
-live in `benchmark/legacy/` and are kept only for reference.
+These are the scripts the published numbers come from, and only those: every
+experiment here produces a figure or a table in the paper. The scaling, thread
+and minimizer-length sweeps that earlier sets of numbers used were removed,
+along with the ad-hoc scripts that preceded this directory.
 
 ## Layout
 
-| file | what it measures |
-|---|---|
-| `run_paper_suite.sh` | **every experiment the paper reports, in one invocation.** Runs the big-data matrix over both k values and both budgets. |
-| `bench_common.sh` | shared machinery: tool runners, timing, guards. Sourced, not run. |
-| `bench_all_datasets.sh` | one file at a time, across five collections (tuna, KMC, FastK) |
-| `bench_scaling.sh` | n input files, increasing n (tuna, KMC, FastK) |
-| `bench_big_data.sh` | the two large read sets, whole (tuna, KMC, FastK) |
-| `bench_thread_sweep.sh` | thread sweep T=1..32, assemblies and reads (tuna, KMC, FastK) |
-| `bench_coverage_sweep.sh` | coverage 1x-100x on one read set (tuna, KMC) — **already run** |
-| `bench_nsweep.sh` | partition count `-n` = 2^5..2^21: timings and table stats via `-dbg`, at every `n` (tuna only) |
-| `bench_msweep.sh` | minimizer length `-m` sweep on `human3`, `gallus`, one human file and one E. coli file, to pick a default m (tuna only) — **run last** |
-| `kmer_stats.sh` | count statistics from a kept KMC database |
+| file | what it measures | what it feeds in the paper |
+|---|---|---|
+| `run_paper_suite.sh` | **every experiment the paper reports, in one invocation.** Runs the big-data matrix over both k values and both budgets. | all of the below |
+| `bench_common.sh` | shared machinery: tool runners, timing, guards. Sourced, not run. | — |
+| `bench_all_datasets.sh` | one file at a time, then each collection whole, across five collections (tuna, KMC, FastK) | `fig:all_datasets` and `fig:all_datasets_full` |
+| `bench_big_data.sh` | the two large read sets, whole (tuna, KMC, FastK) | `tab:big_data` |
+| `bench_coverage_sweep.sh` | coverage 1x-100x on one read set (tuna, KMC) — **already run** | `fig:coverage` |
+| `bench_nsweep.sh` | partition count `-n` = 2^5..2^21: timings and table stats via `-dbg`, at every `n` (tuna only) | `fig:nsweep` |
+| `kmer_stats.sh` | count statistics from a kept KMC database | the per-collection columns of `tab:datasets` |
+
+`fig:overview` is a hand-drawn schematic and comes from no script. The figures
+themselves are built in the paper repository, not here: these scripts produce
+the CSVs it reads.
 
 ## Running
 
@@ -42,15 +45,12 @@ finished as many experiments as possible. Measured tuna-only cost of each:
 | step | wall time |
 |---|---|
 | `all_datasets` | 0.2 h |
-| `scaling` | 0.5 h |
-| `thread_sweep` | 0.7 h |
 | `coverage_sweep` | 1.6 h, plus building the replicated read files |
 | `big_data` | 4.0 h, four configurations |
-| `msweep` | 11.0 h |
 | `nsweep` | 47.0 h, two passes over 18 partition counts |
 
-Stopping after a day leaves everything up to and including `msweep` done, and
-`nsweep` is worth starting only when the node is free for a while.
+Stopping after a day leaves everything but `nsweep` done, and `nsweep` is
+worth starting only when the node is free for a while.
 
 It runs **tuna only** by default: KMC and FastK have not changed, so their rows
 are merged in from the previous set rather than measured again.
@@ -64,13 +64,10 @@ coverage sweep on a different minimizer length than the rest of the paper.
 The individual scripts still run standalone and in any order:
 
 ```bash
-bash bench_thread_sweep.sh
-bash bench_scaling.sh
 bash bench_all_datasets.sh
 bash bench_big_data.sh           # one (k, budget); the driver covers all four
 bash bench_nsweep.sh
 M=17 bash bench_coverage_sweep.sh
-bash bench_msweep.sh
 ```
 
 ### Use a plain build
@@ -83,10 +80,10 @@ No `-DTUNA_ALL_M`, no `-DFIXED_K`. The scripts pass no `-m`, so tuna derives it
 from k exactly as it does for a user, and that is what the paper reports. At
 k=31 that is m=17, at k=27 m=13.
 
-Two exceptions, both needing `-DTUNA_ALL_M=ON` because they set `-m`
-themselves: `bench_msweep.sh`, and anything run with `FORCE_M`. For an m sweep
-at a single k, add `-DFIXED_K` as well — the two are orthogonal, the first
-picks which k, the second whether every m is available.
+Anything run with `FORCE_M` is the exception, since it sets `-m` itself and so
+needs `-DTUNA_ALL_M=ON`. To sweep m at a single k, add `-DFIXED_K` as well: the
+two switches are orthogonal, the first picks which k, the second whether every
+m is available.
 
 ### One tuna binary per k
 
@@ -199,8 +196,8 @@ dataset,key,label,tool,mode,wall_s,rss_mb,phase1_s,phase2_s,dump_s,
 unique_kmers,total_kmers,status
 ```
 
-- `key` — the experiment's independent variable: file index (`all_datasets`),
-  number of input files (`scaling`, `big_data`), thread count (`thread_sweep`).
+- `key` — the experiment's independent variable: file index (`all_datasets`)
+  or number of input files (`big_data`).
 - `label` — free text: the file name in `all_datasets`, empty elsewhere.
 - `phase1_s` / `phase2_s` — tuna's own phases; KMC's 1st/2nd stage; empty for
   FastK, which reports no equivalent breakdown.
@@ -224,7 +221,7 @@ Failed rows are written, not dropped. "FastK cannot do this" is a result.
 ## bench_coverage_sweep.sh
 
 Kept for provenance, **not** to be re-run: it is the exact script behind
-`benchmark/results/coverage_sweep/`, produced 2026-08-28. It stands apart from
+the coverage-sweep results produced 2026-08-28. It stands apart from
 the rest on purpose — it does not source `bench_common.sh`, and its default
 `ROOT` still points at `expes_tuna/coverage_sweep` — because editing it would
 break the correspondence between the script and those results.
@@ -233,30 +230,6 @@ It also differs in design, for reasons specific to that experiment: one full
 pass per tool rather than per input, and level files built incrementally
 (`mv` + append one source copy), so each level is written once and only one
 level file exists at a time.
-
-## bench_msweep.sh
-
-Minimizer-length sweep, tuna only, over `m = 9, 11, ..., 25`. It answers which
-default `m` to ship, so it is tuning rather than comparison, and it runs last.
-
-Four inputs: the two whole read collections (`human3`, `gallus`) and one
-assembled genome at each scale (one human file, one E. coli file). They run
-smallest first so a setup mistake surfaces in seconds rather than hours.
-
-One caveat when reading the results. `m` changes the phase-1 byte cost per
-input base by about a factor of two and a half between `m=9` and `m=25`, which
-feeds tuna's in-memory/disk decision. `human3` does not fit `RAM_GB=256` at any
-`m`, so those rows measure end-to-end cost across the disk pipeline rather than
-a like-for-like comparison with the sets that stay in memory. `unique_kmers` is
-a useful check while it runs: it must not change with `m`, since `m` only
-affects how superkmers are cut, never which k-mers exist.
-
-A build made with `-DFIXED_K=31` alone carries `m` in `{9,11,...,29}`, so the
-whole sweep runs on one binary.
-
-The script refuses to append to a `msweep.csv` whose header does not match the
-one it writes, so an older sweep's CSV has to be moved aside or `ROOT` pointed
-elsewhere. Mixing two schemas under one header has happened before.
 
 ## bench_nsweep.sh
 
@@ -308,28 +281,8 @@ Default grid is 18 points x 2 datasets x 2 passes = 72 tuna runs; narrow `NS`
 or `DBG_NS` for a faster first signal, and the full run will skip whatever is
 already in the CSVs.
 
-## Input regimes in the thread sweep
-
-`bench_thread_sweep.sh` covers both assemblies and reads in one run, because
-they stress a counter in opposite ways and a tool can scale well on one and
-badly on the other:
-
-- **assemblies** (`ecoli`, `human`) — error-free and non-redundant, so nearly
-  every k-mer is distinct and seen once or twice. Passed as a fof, so
-  parallelism comes from spreading *files* across workers.
-- **reads** (`ecoli_reads`, `human_reads`) — roughly half the k-mers are
-  sequencing errors seen exactly once, which inflates the table with junk and
-  shifts the cost into counting. Passed as *one* compressed file, so
-  parallelism has to come from inside a single stream, which is a different
-  code path.
-
-The `dataset` column tells them apart. Note that for the single-file read
-inputs, tuna takes its single-`.gz` producer/consumer path, whose shape depends
-on the thread count — worth remembering when reading the T=1 and T=2 points.
-
 ## Notes
 
-- **KFC** was part of earlier thread sweeps and has been dropped.
 - **FastK input names**: FastK dispatches on file extension and does not accept
   `.fna`, so inputs are exposed through a symlink farm under `$ROOT/fastk_links`.
   The real data is never touched.

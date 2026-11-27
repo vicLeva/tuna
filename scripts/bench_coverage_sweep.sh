@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bench_coverage_sweep.sh - coverage sweep, tuna vs KMC
 #
-# This script produced benchmark/results/coverage_sweep_kh/ on 2026-08-28 at
+# This script produced the coverage_sweep_kh result set on 2026-08-28 at
 # m=17, and coverage_sweep_ud/ afterwards at m=21. Neither matches the current
 # default of m=17 for the suite as a whole, so both predate the numbers the
 # paper now reports. Each CSV records its own m in a dedicated column, so the

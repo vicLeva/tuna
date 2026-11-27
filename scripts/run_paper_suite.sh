@@ -13,14 +13,13 @@
 # three times these, and more where FastK runs to its timeout:
 #
 #   all_datasets    0.4 h   (per file, then each collection as a whole)
-#   thread_sweep    0.7 h
 #   coverage_sweep  1.6 h   (plus building the replicated read files)
 #   big_data        4.0 h   (four configurations, about an hour each)
 #   nsweep         47.0 h   (two passes over 18 partition counts)
 #
 # Everything is resumable: each script skips rows already in its CSV, so an
 # interrupted suite can be restarted and picks up where it stopped. Stopping
-# after a day therefore leaves everything up to msweep complete.
+# after a day therefore leaves everything but nsweep complete.
 #
 # Required:
 #   (m is not a setting here: tuna derives it from k, which is what a user
@@ -58,13 +57,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${K_MAIN:=31}"
 : "${RAM_MAIN:=256}"
 
-# In execution order, cheapest first.
-#
-# scaling and msweep are deliberately absent from the default order. The
-# whole-collection pass of all_datasets replaced scaling in the paper, and the
-# m sweep has served its purpose now that tuna picks m itself. Both scripts
-# still work; ask for them by name with ONLY_EXPES.
-STEPS="all_datasets thread_sweep coverage_sweep big_data nsweep scaling msweep"
+# In execution order, cheapest first. These are the experiments the paper
+# reports, and nothing else: the scaling, thread and m sweeps were dropped
+# once the whole-collection pass of all_datasets replaced scaling and tuna
+# started picking m itself.
+STEPS="all_datasets coverage_sweep big_data nsweep"
 
 step_enabled() { [[ -z "$ONLY_EXPES" || " $ONLY_EXPES " == *" $1 "* ]]; }
 
@@ -177,13 +174,12 @@ run_step() {
 }
 
 # --- the experiments, cheapest first ---------------------------------------
-# all_datasets, thread_sweep, nsweep and the coverage sweep are all
-# single-configuration: one k, one budget, as the paper reports them.
-for name in all_datasets thread_sweep; do
-    step_enabled "$name" || continue
-    run_step "$name" env ROOT="$ROOT" K="$K_MAIN" RAM_GB="$RAM_MAIN" \
-        ONLY_TOOLS="$ONLY_TOOLS" bash "$HERE/bench_$name.sh"
-done
+# all_datasets, nsweep and the coverage sweep are all single-configuration:
+# one k, one budget, as the paper reports them.
+if step_enabled all_datasets; then
+    run_step all_datasets env ROOT="$ROOT" K="$K_MAIN" RAM_GB="$RAM_MAIN" \
+        ONLY_TOOLS="$ONLY_TOOLS" bash "$HERE/bench_all_datasets.sh"
+fi
 
 # The coverage sweep does not source bench_common.sh, so it needs M directly.
 if step_enabled coverage_sweep; then
@@ -214,20 +210,6 @@ if step_enabled big_data; then
         cp -f "$main" "$ROOT/big_data.csv"
         echo "[suite] k=$K_MAIN ram=${RAM_MAIN}GB copied to \$ROOT/big_data.csv for the figures"
     fi
-fi
-
-# Superseded by all_datasets' whole-collection pass, so it is not in the
-# default order; still runs if ONLY_EXPES asks for it.
-if step_enabled scaling && [[ -n "$ONLY_EXPES" ]]; then
-    run_step scaling env ROOT="$ROOT" K="$K_MAIN" RAM_GB="$RAM_MAIN" \
-        ONLY_TOOLS="$ONLY_TOOLS" bash "$HERE/bench_scaling.sh"
-fi
-
-# Tuning rather than comparison, 11 hours of it, and the m it was choosing is
-# now chosen by tuna. Out of the default order; still runs on request.
-if step_enabled msweep && [[ -n "$ONLY_EXPES" ]]; then
-    run_step msweep env ROOT="$ROOT" K="$K_MAIN" RAM_GB="$RAM_MAIN" \
-        bash "$HERE/bench_msweep.sh"
 fi
 
 # Last by a wide margin: two passes over 18 partition counts on the two whole

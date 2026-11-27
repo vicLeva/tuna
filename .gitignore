@@ -12,7 +12,7 @@ Makefile
 compile_commands.json
 
 # Benchmark outputs
-benchmark/results/
+benchmark/
 *.log
 *.csv
 
@@ -38,5 +38,4 @@ tools/*.png
 
 .claude/
 .codex
-benchmark/legacy/
 OPTIMIZATION_ROUND2.md
