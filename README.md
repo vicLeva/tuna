@@ -181,6 +181,7 @@ Instead of listing files directly, you can pass `@list.txt` where `list.txt` is 
 | `-kff` | — | off | Write output in [KFF binary format](https://github.com/Kmer-File-Format/kff-reference) instead of TSV. Auto-detected from a `.kff` output extension. |
 | `-b` | — | off | Disable canonical k-mers: count forward and reverse-complement strands independently. By default, a k-mer and its reverse complement are merged into a single count (the canonical, lexicographically smaller form is reported). Use `-b` when strand orientation matters or to match tools that count each strand separately. |
 | `-h` / `--help` | — | — | Print usage |
+| `-v` / `--version` | — | — | Print version |
 
 <details>
 <summary><strong>Advanced / benchmarking flags</strong></summary>
@@ -300,20 +301,21 @@ For a full walkthrough: CMake setup, FetchContent, container customisation, thre
 
 ## Benchmarks
 
-All numbers below were measured at `k=31`, 8 threads, with a 256 GB memory
-budget, on a GenOuest node (two 32-core Xeon Gold 6338N at 2.20 GHz, 48 MB of
-L3 per socket, 1 TB of RAM, Debian 12), against
+The first two result tables were measured at `k=31`, 8 threads, with a 256 GB
+memory budget. The last one varies both `k` and the budget. All runs were on a
+GenOuest node (two 32-core Xeon Gold 6338N at 2.20 GHz, 48 MB of L3 per socket,
+1 TB of RAM, Debian 12), against
 [KMC 3.2.4](https://github.com/refresh-bio/KMC) and
 [FastK](https://github.com/thegenemyers/FASTK). Every tool was asked to report
 all k-mers from a count of one upwards, so the three produce the same set of
 counts, and every run writes the tool's own binary format. tuna chose `m`
-itself, which is 17 at `k=31`.
+itself, which is 17 at `k=31` and 13 at `k=27`.
 
 ### Datasets
 
 | dataset | organism | type | files | where to get it |
 |---|---|---|---|---|
-| Ecoli | *E. coli* | assemblies (plain FASTA) | 3500 | [Zenodo 6577997](https://zenodo.org/records/6577997) |
+| Ecoli | *E. coli* | assemblies (gz) | 3500 | [Zenodo 6577997](https://zenodo.org/records/6577997) |
 | Salmonella | *S. enterica* | assemblies (gz) | 25000 | [ENA2018-bacteria-661k](http://ftp.ebi.ac.uk/pub/databases/ENA2018-bacteria-661k/) |
 | Gut | gut MAGs | assemblies (gz) | 10000 | [HumGut](https://arken.nmbu.no/~larssn/humgut/) |
 | Human | *H. sapiens* | assemblies (gz) | 60 | [HPP Year 1 Assemblies](https://github.com/human-pangenomics/HPP_Year1_Assemblies) |
@@ -372,7 +374,7 @@ its own compact format (KFF for tuna, native databases for the others).
 
 | dataset | tuna | KMC3 | FastK |
 |---|---|---|---|
-| Ecoli | **0.22 s** | 0.58 s | 0.37 s |
+| Ecoli | **0.21 s** | 0.61 s | 0.46 s |
 | Salmonella | **0.21 s** | 0.59 s | 0.41 s |
 | Gut | **0.12 s** | 0.44 s | 0.23 s |
 | Human | **27.5 s** | 33.8 s | 104.5 s |
@@ -383,7 +385,7 @@ what counting a collection rather than its samples costs:
 
 | dataset | files | tuna | KMC3 | FastK |
 |---|---|---|---|---|
-| Ecoli | 3500 | **29.6 s** | 127.4 s | 62.9 s |
+| Ecoli | 3500 | **33.5 s** | 145.2 s | 72.8 s |
 | Salmonella | 25000 | **5.3 min** | 15.9 min | failed |
 | Gut | 10000 | **1.8 min** | 2.8 min | 4.8 min |
 | Human | 60 | **7.2 min** | 24.6 min | 11.2 min |
@@ -398,15 +400,58 @@ billion distinct k-mers at an abundance of 1.6, so the tables stay out of cache
 and there is next to nothing for deduplication to collapse, which is exactly
 the case where a sort-based counter is expected to come out ahead.
 
-The two largest collections, counted whole:
+The two largest collections, counted whole, at two k-mer lengths and under two
+memory budgets. The budget is the value passed to each tool. FastK reports no
+per-phase timings, so its phase columns read `n/a`.
 
-| dataset | input | tuna | KMC3 | FastK | tuna RSS | KMC3 RSS | FastK RSS | tuna disk | KMC3 disk | FastK disk |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Gallus | 24.0 GB | **2.5 min** | 3.5 min | timeout | **34.9 GB** | 238.5 GB | - | **0 GB** | 24.2 GB | - |
-| Human3 | 614 GB | **59.0 min** | 67.1 min | 71.2 min | **3.8 GB** | 238.9 GB | 192.1 GB | 707 GB | 523 GB | 510 GB |
+**k = 31** (`m` = 17)
 
-Both FastK runs on Gallus exceeded the six-hour limit. Gallus fits the memory
-budget, so tuna counts it without touching the disk at all. Human3 does not:
-tuna switches to its disk pipeline and counts 20.9 billion distinct k-mers in
-3.8 GB of RAM, trading that for the temporary data in the last columns, which
-all three tools write by the hundreds of gigabytes.
+| dataset | RAM budget | tool | Phase 1 | Phase 2 | Total | Peak RSS | Peak disk |
+|---|---|---|---|---|---|---|---|
+| Gallus | 8 GB | tuna | 2.0 min | **0.9 min** | **2.9 min** | 2.1 GB | 33.3 GB |
+| | | KMC3 | **1.5 min** | 2.1 min | 3.6 min | 7.5 GB | 23.9 GB |
+| | | FastK | n/a | n/a | timeout | - | - |
+| Gallus | 256 GB | tuna | **1.6 min** | **0.8 min** | **2.5 min** | 34.9 GB | **0 GB** |
+| | | KMC3 | 1.7 min | 1.8 min | 3.5 min | 238.5 GB | 24.2 GB |
+| | | FastK | n/a | n/a | timeout | - | - |
+| Human3 | 8 GB | tuna | 37.5 min | **18.7 min** | **56.2 min** | 2.6 GB | 707 GB |
+| | | KMC3 | **29.6 min** | 70.0 min | 99.6 min | 29.5 GB | 523 GB |
+| | | FastK | n/a | n/a | 81.8 min | 7.6 GB | 769 GB |
+| Human3 | 256 GB | tuna | 40.4 min | **18.6 min** | **59.0 min** | 3.8 GB | 707 GB |
+| | | KMC3 | **32.8 min** | 34.3 min | 67.1 min | 238.9 GB | 523 GB |
+| | | FastK | n/a | n/a | 71.2 min | 192.1 GB | 510 GB |
+
+**k = 27** (`m` = 13)
+
+| dataset | RAM budget | tool | Phase 1 | Phase 2 | Total | Peak RSS | Peak disk |
+|---|---|---|---|---|---|---|---|
+| Gallus | 8 GB | tuna | **1.9 min** | **0.8 min** | **2.8 min** | 2.1 GB | 32.0 GB |
+| | | KMC3 | 2.1 min | 1.8 min | 3.9 min | 7.5 GB | 26.0 GB |
+| | | FastK | n/a | n/a | timeout | - | - |
+| Gallus | 256 GB | tuna | **1.6 min** | **0.8 min** | **2.4 min** | 33.6 GB | **0 GB** |
+| | | KMC3 | 2.4 min | 1.5 min | 3.9 min | 183.6 GB | 26.8 GB |
+| | | FastK | n/a | n/a | timeout | - | - |
+| Human3 | 8 GB | tuna | **36.6 min** | **18.5 min** | **55.2 min** | 3.1 GB | 679 GB |
+| | | KMC3 | 43.6 min | 32.1 min | 75.7 min | 23.0 GB | 572 GB |
+| | | FastK | n/a | n/a | 91.5 min | 7.6 GB | 932 GB |
+| Human3 | 256 GB | tuna | **36.4 min** | **18.6 min** | **54.9 min** | 3.7 GB | 679 GB |
+| | | KMC3 | 46.1 min | 28.0 min | 74.1 min | 239.0 GB | 573 GB |
+| | | FastK | n/a | n/a | 70.5 min | 168.2 GB | 540 GB |
+
+tuna has the shortest total time in every configuration. None of the FastK runs
+on Gallus finished within the six-hour limit.
+
+Phase 1 is the same algorithm in all tools, and KMC3 is the faster of the two at
+`k=31`, whereas tuna leads at `k=27`. The separation comes from Phase 2, where
+tuna leads everywhere, by 2.2 to 2.4x on Gallus and 1.9 to 3.7x on Human3 at
+`k=31`. That narrows at `k=27`, where KMC3 sorts (k,x)-mers with x=3 and a
+record carries up to four k-mer occurrences, so its merge cost decays as
+abundance grows. Hashing does not depend on k.
+
+The two budgets show what happens when memory is scarce. tuna counts Human3
+through its disk pipeline either way, so its time barely moves. On Gallus the
+tighter budget moves it from the in-memory pipeline to the disk one, peak memory
+falling from 34.9 to 2.1 GB for 0.4 min of extra time. KMC3 instead fills
+whatever memory it is given and pays when there is less: on Human3 at `k=31` it
+goes from 67.1 to 99.6 min, nearly all of it in Phase 2. Note that KMC3 does not
+hold strictly to the budget, peaking at 29.5 GB when asked for 8.
