@@ -68,9 +68,9 @@ export LC_ALL=C LANG=C
 : "${KMC:=}"
 : "${KMC_DUMP:=}"
 : "${KMC_TOOLS:=}"        # optional: enables per-level statistics
-: "${ROOT:=/WORKS/vlevallois/expes_tuna/coverage_sweep}"
+: "${ROOT:=${BENCH_HOME:-$HOME/tuna_bench}/results}"
 
-: "${SRC:=/WORKS/vlevallois/data/data_sequencing/SRR622461_1.fastq.gz}"
+: "${SRC:=${DATA_ROOT:-${BENCH_HOME:-$HOME/tuna_bench}/data}/dataset_reads_humanr/SRR622461_1.fastq.gz}"
 SRC_COV=5                                  # coverage of the source file
 K=${K:-31}
 # No -m: tuna derives it from k, as everywhere else in the suite. FORCE_M

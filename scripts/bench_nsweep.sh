@@ -43,7 +43,7 @@
 #         $ROOT/dbg/<dataset>_n<n>/                        - pass 2 raw CSVs
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-: "${ROOT:=/WORKS/vlevallois/expes_tuna/nsweep}"
+: "${ROOT:=${BENCH_HOME:-$HOME/tuna_bench}/results}"
 source "$HERE/bench_common.sh"
 
 # name : fof : tuna m

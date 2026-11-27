@@ -67,10 +67,14 @@ export LC_ALL=C LANG=C
 : "${TABEX:=}"
 : "${KMC_TOOLS:=}"           # optional: enables per-input k-mer statistics
 
-: "${ROOT:=/WORKS/vlevallois/expes_tuna/expes_paper}"
-# Root of the input collections. Overridable so the scripts can be exercised
-# on a small fake tree without editing them.
-: "${DATA_ROOT:=/WORKS/vlevallois/data}"
+# Where results go, and where the input collections live. Both default to a
+# directory under $HOME so a fresh checkout runs anywhere, and both are meant
+# to be overridden: the paper's numbers were produced with ROOT and DATA_ROOT
+# pointing into a cluster scratch filesystem. DATA_ROOT must hold the tree
+# described in README.md ("Input data"); smoke_test.sh builds a tiny valid one.
+: "${BENCH_HOME:=$HOME/tuna_bench}"
+: "${ROOT:=$BENCH_HOME/results}"
+: "${DATA_ROOT:=$BENCH_HOME/data}"
 
 : "${K:=31}"
 : "${THREADS:=8}"
@@ -164,7 +168,11 @@ bench_init() {
     fi
     (( err )) && exit 1
 
-    mkdir -p "$ROOT" "$WORK" "$AUX" "$LINKS"
+    if ! mkdir -p "$ROOT" "$WORK" "$AUX" "$LINKS" 2>/dev/null; then
+        echo "[error] cannot create ROOT=$ROOT"
+        echo "        Set ROOT (or BENCH_HOME) to a writable directory."
+        exit 1
+    fi
     local hdr="dataset,key,label,tool,mode,wall_s,rss_mb,phase1_s,phase2_s,dump_s,unique_kmers,total_kmers,status,peak_disk_mb"
     if [[ -f "$CSV" ]]; then
         local got; got=$(head -1 "$CSV")

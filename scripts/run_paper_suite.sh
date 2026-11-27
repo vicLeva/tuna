@@ -46,7 +46,12 @@ set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-: "${ROOT:=/WORKS/vlevallois/expes_tuna/paper}"
+# Same defaults bench_common.sh uses, so the driver and the scripts it calls
+# agree on where results and inputs live even when neither is set.
+: "${BENCH_HOME:=$HOME/tuna_bench}"
+: "${ROOT:=$BENCH_HOME/results}"
+: "${DATA_ROOT:=$BENCH_HOME/data}"
+export DATA_ROOT
 : "${BIG_KS:=31 27}"
 : "${BIG_BUDGETS:=256 8}"
 : "${ONLY_TOOLS:=}"
@@ -181,7 +186,8 @@ if step_enabled all_datasets; then
         ONLY_TOOLS="$ONLY_TOOLS" bash "$HERE/bench_all_datasets.sh"
 fi
 
-# The coverage sweep does not source bench_common.sh, so it needs M directly.
+# The coverage sweep does not source bench_common.sh, so it takes ROOT, K and
+# RAM_GB directly like the rest, but validates its own inputs.
 if step_enabled coverage_sweep; then
     run_step coverage_sweep env ROOT="$ROOT" K="$K_MAIN" RAM_GB="$RAM_MAIN" \
         ONLY_TOOLS="$ONLY_TOOLS" bash "$HERE/bench_coverage_sweep.sh"
@@ -222,6 +228,26 @@ fi
 echo ""
 echo "[suite] finished $(date -Is)"
 echo "[suite] results in $ROOT"
-ls -1 "$ROOT"/*.csv 2>/dev/null | sed 's/^/  /'
-ls -d "$ROOT"/big_data_k*_ram* 2>/dev/null | sed 's/^/  /'
+
+# Row counts, not just file names. Every script skips a dataset it cannot find
+# rather than failing, so a suite can run to the end having measured nothing at
+# all, and an empty CSV looks exactly like a successful one from the outside.
+total=0
+while IFS= read -r f; do
+    rows=$(( $(wc -l < "$f") - 1 ))
+    (( rows < 0 )) && rows=0
+    total=$(( total + rows ))
+    printf '  %-34s %6d rows\n' "${f#"$ROOT"/}" "$rows"
+done < <(find "$ROOT" -maxdepth 2 -name '*.csv' -not -name '*_kmer_stats.csv' | sort)
+
+if (( total == 0 )); then
+    echo ""
+    echo "[suite] WARNING: every experiment measured nothing."
+    echo "        The usual cause is DATA_ROOT not holding the expected tree."
+    echo "        DATA_ROOT=$DATA_ROOT"
+    echo "        See README.md (\"Input data\") for the layout, and run"
+    echo "        'TUNA=<binary> bash smoke_test.sh' to check the harness itself."
+fi
+
 echo "finished     : $(date -Is)" >> "$INFO"
+echo "rows written : $total" >> "$INFO"

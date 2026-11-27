@@ -16,24 +16,75 @@ along with the ad-hoc scripts that preceded this directory.
 | `bench_coverage_sweep.sh` | coverage 1x-100x on one read set (tuna, KMC) — **already run** | `fig:coverage` |
 | `bench_nsweep.sh` | partition count `-n` = 2^5..2^21: timings and table stats via `-dbg`, at every `n` (tuna only) | `fig:nsweep` |
 | `kmer_stats.sh` | count statistics from a kept KMC database | the per-collection columns of `tab:datasets` |
+| `smoke_test.sh` | nothing. Runs every experiment on tiny synthetic inputs to check the harness is wired up | — |
 
 `fig:overview` is a hand-drawn schematic and comes from no script. The figures
 themselves are built in the paper repository, not here: these scripts produce
 the CSVs it reads.
 
+## Start here
+
+The full suite takes days and needs hundreds of gigabytes of input, so check
+the harness first on synthetic data. This takes about a minute and needs only
+a tuna binary:
+
+```bash
+cmake -S .. -B ../build -DCMAKE_BUILD_TYPE=Release
+cmake --build ../build --target tuna -j$(nproc)
+
+TUNA=../build/tuna bash smoke_test.sh
+```
+
+It builds a miniature copy of the dataset tree described below, runs every
+experiment against it, and checks that each produced rows with `status=ok`. It
+says nothing about performance, since the inputs are a few hundred kB of random
+sequence. It answers only "is my setup correct", which is the question worth
+settling before starting a two-day run.
+
+## Input data
+
+Every script finds its inputs under `$DATA_ROOT`, in this layout. Each
+`fof.list` is a newline-separated list of absolute paths to the files of that
+collection, and the directory names are what the scripts look for:
+
+```
+$DATA_ROOT/
+  dataset_genome_ecoli/fof.list            Ecoli        assemblies, gz
+  dataset_genome_human/fof.list            Human        assemblies, gz
+  dataset_pangenome_salmonella/fof.list    Salmonella   per-file sample
+  dataset_pangenome_salmonella/fof_150k.list            whole collection
+  dataset_metagenome_gut/fof.list          Gut          assemblies, gz
+  dataset_metagenome_tara/fof.list         Tara         reads, gz
+  dataset_reads_gallus/fof.list            Gallus       reads, gz
+  dataset_reads_human3/fof.list            Human3       reads, gz
+  dataset_reads_humanr/SRR622461_1.fastq.gz  HumanR, the coverage sweep's source
+```
+
+A dataset whose `fof.list` is missing is skipped with a `[skip]` line rather
+than failing the run, so a partial tree measures whatever it has. The main
+[README](../README.md#datasets) says where each collection comes from and how
+many files the paper takes from it. Salmonella is the one collection reading a
+different list in each pass, the per-file sample from `fof.list` and the whole
+collection from `fof_150k.list`.
+
 ## Running
 
 ```bash
-export TUNA_K31=/WORKS/vlevallois/softs/tuna/build_k31/tuna
-export TUNA_K27=/WORKS/vlevallois/softs/tuna/build_k27/tuna
+export BENCH_HOME=/scratch/tuna_bench     # results and data live under here
+export DATA_ROOT=/scratch/collections     # or point this at the real tree
+export TUNA=../build/tuna
 export KMC=.../kmc  KMC_DUMP=.../kmc_dump
 export FASTK=.../FastK  TABEX=.../Tabex
 
-M=17 bash run_paper_suite.sh     # everything the paper needs, tuna only
+bash run_paper_suite.sh                        # tuna only, the default
 
-# to measure the competitors again as well
-M=17 ONLY_TOOLS="tuna kmc fastk" bash run_paper_suite.sh
+ONLY_TOOLS="tuna kmc fastk" bash run_paper_suite.sh   # measure the competitors too
 ```
+
+`ROOT` defaults to `$BENCH_HOME/results` and `DATA_ROOT` to `$BENCH_HOME/data`,
+with `BENCH_HOME` itself defaulting to `~/tuna_bench`, so the scripts run
+anywhere without editing. The paper's numbers were produced with both pointed
+into a cluster scratch filesystem.
 
 `run_paper_suite.sh` is the entry point. Each `bench_*.sh` measures a single
 configuration, and the paper's big-data table reports four of them (two k
@@ -57,9 +108,10 @@ are merged in from the previous set rather than measured again.
 It writes `$ROOT/RUN_INFO.txt` recording m, the k values, the binaries and the
 commit, so a set of numbers can be traced back to how it was produced.
 
-`M` is required and deliberately not defaulted: it has to be identical across
-every experiment, and a stale per-script default is what previously left the
-coverage sweep on a different minimizer length than the rest of the paper.
+There is no `M` setting. tuna derives the minimizer length from `k`, which is
+what a user gets and therefore what the paper measures, so every experiment is
+automatically on the same one. `FORCE_M` overrides it for a one-off and needs a
+`-DTUNA_ALL_M=ON` build.
 
 The individual scripts still run standalone and in any order:
 
@@ -67,7 +119,7 @@ The individual scripts still run standalone and in any order:
 bash bench_all_datasets.sh
 bash bench_big_data.sh           # one (k, budget); the driver covers all four
 bash bench_nsweep.sh
-M=17 bash bench_coverage_sweep.sh
+bash bench_coverage_sweep.sh
 ```
 
 ### Use a plain build
@@ -103,23 +155,35 @@ before starting, rather than failing hours in.
 
 ### Output modes
 
-Only each tool's native binary output is measured now: the paper no longer
+Only each tool's native binary output is measured now. The paper no longer
 reports the ASCII totals, and that pass repeats the same counting work with
 TSV formatting on top, roughly doubling the cost of the suite. `ONLY_MODES`
-defaults to `bin`; set `ONLY_MODES="bin ascii"` to measure both again. In
+defaults to `bin`, and `ONLY_MODES="bin ascii"` measures both again. In
 `bench_coverage_sweep.sh` the equivalent line is the commented-out `PASSES`.
+What the two modes mean, and why each tool is timed the way it is, is in
+[The two output modes](#the-two-output-modes) below.
 
-Results land in `$ROOT`, default `/WORKS/vlevallois/expes_tuna/expes_paper`,
-one CSV per experiment.
+### Overrides
 
-Useful overrides: `ROOT`, `DATA_ROOT`, `K`, `M`, `THREADS`, `RAM_GB`,
-`TIMEOUT_S`, `FASTK_TIMEOUT_S`, `THREAD_LIST`, `TUNA_K<k>` (see above), and for
-the driver `ONLY_EXPES`, `BIG_KS`, `BIG_BUDGETS`, `K_MAIN`, `RAM_MAIN`. Also
-`FORCE_M` (one minimizer length everywhere; the per-dataset m fields are gone,
-so `M` alone is normally enough),
-`ONLY_TOOLS` (a subset of `tuna kmc fastk`), `ONLY_MODES` (a subset of
-`bin ascii`), `MAX_FILES` (cap per dataset) and
-`KEEP_OUTPUT` (see below).
+Results land in `$ROOT`, one CSV per experiment.
+
+| variable | what it does |
+|---|---|
+| `BENCH_HOME` | base for `ROOT` and `DATA_ROOT` when neither is set (default `~/tuna_bench`) |
+| `ROOT` | where CSVs, logs and scratch go |
+| `DATA_ROOT` | root of the input tree ([Input data](#input-data)) |
+| `TUNA`, `TUNA_K<k>` | tuna binary, optionally one per k ([One tuna binary per k](#one-tuna-binary-per-k)) |
+| `K`, `THREADS`, `RAM_GB` | the configuration passed to every tool |
+| `TIMEOUT_S`, `FASTK_TIMEOUT_S` | per-run limits, 6 h and 2 h |
+| `ONLY_TOOLS` | subset of `tuna kmc fastk` |
+| `ONLY_MODES` | subset of `bin ascii` |
+| `ONLY_DATASETS` | subset of one experiment's datasets |
+| `MAX_FILES` | cap on files per dataset |
+| `FORCE_M` | pass an explicit `-m` instead of letting tuna derive it from k. Needs a `-DTUNA_ALL_M=ON` build |
+| `KEEP_OUTPUT` | preserve binary results ([Keeping outputs](#keeping-outputs)) |
+| `KMC_TOOLS` | enables the per-input k-mer statistics |
+| `MEASURE_DISK` | sample peak scratch size into `peak_disk_mb`, off by default |
+| `ONLY_EXPES`, `BIG_KS`, `BIG_BUDGETS`, `K_MAIN`, `RAM_MAIN` | driver only |
 
 ## k-mer statistics
 
