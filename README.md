@@ -36,6 +36,14 @@ Phase 1 parsing uses a C++ port of [helicase](https://github.com/imartayan/helic
 
 ## How it works
 
+<img src="img/overview.png" width="100%" alt="Overview of the tuna pipeline: input files are streamed into super-k-mers, routed to partitions by minimizer hash in Phase 1, then each partition is deduplicated and counted in its own cache-resident hash table in Phase 2, and emitted as TSV, KFF or through the library API.">
+
+<sub>The pipeline at k = 4, m = 2, with 3 threads and n = 3 partitions, counting
+non-canonical k-mers for ease of illustration. Phase 1 cuts each sequence into
+super-k-mers and sends each one to the partition its minimizer hashes to.
+Phase 2 takes the partitions one at a time, collapses identical super-k-mers
+and counts the rest in a hash table sized to stay in cache.</sub>
+
 tuna runs a two-phase pipeline:
 
 1. **Partition (Phase 1)** — overlaps gzip decompression, FASTX parsing, and minimizer iteration. Whenever the minimizer changes, the current packed superkmer is flushed to a binary partition in memory or on disk. tuna estimates the superkmer size up front and keeps phase 1 in memory when it fits the RAM budget; if the budget is reached while running, the partitions held in memory are spilled to disk and counting continues from there, so a run never exceeds its budget. Running with `-dbg` reports when a spill happens. The number of partitions is auto-tuned from input size or set explicitly with `-n`.
