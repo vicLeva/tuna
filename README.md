@@ -470,4 +470,4 @@ hold strictly to the budget, peaking at 29.5 GB when asked for 8.
 
 
 ## Citation
-Levallois, V., Patro, R., Peterlongo, P., & Pibiri, G. E. (2026). To sort or to hash? Revisiting k-mer counting. bioRxiv, 2026-11.
+Levallois, V., Patro, R., Peterlongo, P., & Pibiri, G. E. (2026). [To sort or to hash? Revisiting k-mer counting](https://www.biorxiv.org/content/10.64898/2026.11.23.768625v1). bioRxiv, 2026-11.
