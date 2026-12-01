@@ -1,10 +1,7 @@
 [![CI](https://github.com/vicLeva/tuna/actions/workflows/ci.yml/badge.svg)](https://github.com/vicLeva/tuna/actions/workflows/ci.yml)
 [![install with bioconda](https://img.shields.io/conda/dn/bioconda/tuna-kmer.svg?style=flag&logo=anaconda&logoColor=lightgray&labelColor=rgb(40,47,56)&color=rgb(68,190,80)&label=Install%20with%20bioconda)](http://bioconda.github.io/recipes/tuna-kmer/README.html)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="img/tuna_on_dark.png">
-  <img src="img/tuna.png" width="350" alt="Logo">
-</picture>
+<img src="img/tuna_universal.png" width="350" alt="Tuna logo">
 
 **Tuna** is a fast, streaming k-mer counter for FASTA/FASTQ input.
 It partitions minimizer superkmers, then counts them with a partition-local
@@ -470,3 +467,7 @@ falling from 34.9 to 2.1 GB for 0.4 min of extra time. KMC3 instead fills
 whatever memory it is given and pays when there is less: on Human3 at `k=31` it
 goes from 67.1 to 99.6 min, nearly all of it in Phase 2. Note that KMC3 does not
 hold strictly to the budget, peaking at 29.5 GB when asked for 8.
+
+
+## Citation
+Levallois, V., Patro, R., Peterlongo, P., & Pibiri, G. E. (2026). To sort or to hash? Revisiting k-mer counting. bioRxiv, 2026-11.
