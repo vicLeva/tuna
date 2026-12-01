@@ -21,6 +21,7 @@
 //   win.reset(seq);          // init from first k ASCII characters
 //   win.advance(ch);         // slide by one character
 //   win.hash();              // hash of the current window's canonical minimizer
+//   win.minimizer_is_forward(); // is that minimizer read in its canonical orientation?
 
 #include "nt_hash.hpp"
 
@@ -67,10 +68,21 @@ class MinimizerWindow {
     static constexpr uint64_t MIX_MUL = 0x517cc1b727220a95ull;
     static constexpr uint64_t MIX_MAGIC = 0x9e3779b97f4a7c15ull;
 
-    // Hash of the canonical m-mer currently in lmer_/rc_lmer_.
+    // Hash of the canonical m-mer currently in lmer_/rc_lmer_, with its lowest
+    // bit replaced by the m-mer's orientation: 0 when the m-mer reads forward
+    // as its canonical form (lmer_ < rc_lmer_), 1 when it reads as its reverse
+    // complement. The window minimum therefore carries the orientation of the
+    // minimizer occurrence with it at no extra cost. Callers only ever see the
+    // hash with that bit cleared (hash()), which is still a function of the
+    // canonical m-mer alone, so it stays strand-symmetric; dropping one bit of
+    // a 64-bit hash changes the order only between m-mers whose hashes differ
+    // in that bit alone. On a tie of the cleared hash, the forward occurrence
+    // wins.
+    static constexpr uint64_t ORIENT_BIT = 1;
     uint64_t mmer_hash() const noexcept {
-        const uint64_t canon = lmer_ < rc_lmer_ ? lmer_ : rc_lmer_;
-        return (canon * MIX_MUL) ^ MIX_MAGIC;
+        const bool     rc    = rc_lmer_ < lmer_;
+        const uint64_t canon = rc ? rc_lmer_ : lmer_;
+        return (((canon * MIX_MUL) ^ MIX_MAGIC) & ~ORIENT_BIT) | uint64_t(rc);
     }
 
     // Roll both strands by one nt-encoded base.
@@ -149,13 +161,23 @@ public:
             reset_windows();
     }
 
-    // Hash of the canonical m-minimizer of the current k-mer window.
+    // Hash of the canonical m-minimizer of the current k-mer window (lowest
+    // bit always 0, see mmer_hash()).
     uint64_t hash() const noexcept {
-        return umin(M_pre[pivot], M_suf);
+        return umin(M_pre[pivot], M_suf) & ~ORIENT_BIT;
     }
 
-    // Same as hash(), but also sets min_coord = 0 (position/orientation not
-    // tracked; provided for compatibility with the kache-hash Kmer_Window API).
+    // True when the minimizer of the current k-mer window occurs in its
+    // canonical (forward) orientation in the sequence read so far. For odd m
+    // an m-mer is never its own reverse complement, so the orientation is
+    // always defined. If the window holds the same canonical m-mer in both
+    // orientations, the forward occurrence is reported.
+    bool minimizer_is_forward() const noexcept {
+        return (umin(M_pre[pivot], M_suf) & ORIENT_BIT) == 0;
+    }
+
+    // Same as hash(), but also sets min_coord = 0 (position not tracked;
+    // provided for compatibility with the kache-hash Kmer_Window API).
     uint64_t hash(uint8_t& min_coord) const noexcept {
         min_coord = 0;
         return hash();

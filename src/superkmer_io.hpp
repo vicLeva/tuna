@@ -246,6 +246,65 @@ struct SuperkmerWriter
 
     }
 
+    // Serialise the reverse complement of a base-aligned slice of an already
+    // packed sequence, without materialising the reverse complement of the
+    // whole sequence. Same buffer contract as append_packed(): `packed` must
+    // have OVERWRITE_SLACK + 1 readable bytes after its final data byte.
+    //
+    // Works on 32 bases (one 64-bit word) at a time, from the end of the slice
+    // backwards. Output word w holds the reverse complement of the 32 input
+    // bases ending 32*w bases before the slice end; the last, partial word is
+    // read from the slice start and shifted so that only slice bases land in
+    // the record. Writing whole words overruns the record by at most 7 bytes,
+    // within OVERWRITE_SLACK, and the final byte's unused bases are cleared.
+    void append_packed_rc(const uint8_t* packed, size_t base_offset, hdr_t len, hdr_t min_pos)
+    {
+        (void)min_pos;
+        static constexpr uint8_t TAIL_MASKS[4] = {0xff, 0xc0, 0xf0, 0xfc};
+        static_assert(OVERWRITE_SLACK >= sizeof(uint64_t) - 1,
+                      "append_packed_rc writes whole words past the record");
+
+        // 32 bases starting at base i, first base in the top two bits.
+        auto word_at = [packed](size_t i) noexcept -> uint64_t {
+            const uint8_t* p = packed + (i >> 2);
+            uint64_t w;
+            std::memcpy(&w, p, sizeof(w));
+            w = __builtin_bswap64(w);
+            const unsigned sh = 2u * static_cast<unsigned>(i & 3u);
+            return sh ? (w << sh) | (uint64_t(p[8]) >> (8u - sh)) : w;
+        };
+        // Reverse the order of the 32 two-bit bases and complement them
+        // (A=0,C=1,G=2,T=3, so complement is bitwise NOT).
+        auto revcomp_word = [](uint64_t x) noexcept -> uint64_t {
+            x = ~x;
+            x = __builtin_bswap64(x);
+            x = ((x >> 4) & 0x0f0f0f0f0f0f0f0fULL) | ((x & 0x0f0f0f0f0f0f0f0fULL) << 4);
+            x = ((x >> 2) & 0x3333333333333333ULL) | ((x & 0x3333333333333333ULL) << 2);
+            return x;
+        };
+
+        const size_t packed_bytes = (len + 3u) / 4u;
+        char* dst = reserve_inline(HDR_BYTES + packed_bytes);
+        std::memcpy(dst, &len, sizeof(hdr_t));
+        auto* out = reinterpret_cast<uint8_t*>(dst + HDR_BYTES);
+
+        const size_t n = static_cast<size_t>(len);
+        size_t end = base_offset + n;      // exclusive end of the bases still to emit
+        size_t done = 0;                   // output bases written so far
+        for (; done + 32 <= n; done += 32, end -= 32) {
+            const uint64_t v = __builtin_bswap64(revcomp_word(word_at(end - 32)));
+            std::memcpy(out + (done >> 2), &v, sizeof(v));
+        }
+        if (done < n) {
+            const size_t r = n - done;     // 1..31 bases left: [base_offset, base_offset + r)
+            const uint64_t v = __builtin_bswap64(
+                revcomp_word(word_at(base_offset)) << (2u * (32u - r)));
+            std::memcpy(out + (done >> 2), &v, sizeof(v));
+        }
+
+        out[packed_bytes - 1] &= TAIL_MASKS[len & 3u];
+    }
+
     bool needs_flush() const noexcept { return sz_ >= flush_threshold; }
 
     void flush_to(std::ofstream& file, std::mutex& mtx)

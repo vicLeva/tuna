@@ -216,6 +216,19 @@ public:
 //
 // FlushFn: void(std::vector<SuperkmerWriter<k,m>>&, size_t partition_id)
 // Called after each append; O(1) per superkmer.
+//
+// canonical: store each superkmer in the orientation in which its partition
+// minimizer reads as its canonical m-mer; a superkmer whose minimizer occurs
+// reverse-complemented is stored as its reverse complement. The minimizer is
+// canonical and superkmers are cut on minimizer-hash changes, so a superkmer
+// read from the reverse strand is exactly the reverse complement of the one
+// read from the forward strand, with its minimizer in the opposite
+// orientation: both strands store the same record, which lets phase 2's record
+// aggregation merge them. Phase 2 canonicalizes every k-mer anyway, so the
+// counts are unchanged. Must be false with -b, where orientation matters.
+// Merges are missed, never counts changed, in two rare cases: the same
+// canonical m-mer occurring in both orientations as the minimizer of one
+// superkmer, and the header-saturation cut on long tandem repeats.
 template <uint16_t k, uint16_t m, uint16_t partition_m,
           typename PartitionFn, typename FlushFn>
 void extract_superkmers_from_actg(
@@ -227,7 +240,8 @@ void extract_superkmers_from_actg(
     uint64_t&                            kmer_count,
     uint64_t&                            sk_count,
     FlushFn&&                            flush_fn,
-    std::vector<uint8_t>&                packed_buf)  // packed sequence plus append_packed's read slack
+    std::vector<uint8_t>&                packed_buf,  // packed sequence plus append_packed's read slack
+    const bool                           canonical)   // orient each superkmer by its minimizer
 {
     using hdr_t = sk_hdr_t<k, m>;  // superkmer header type (local alias)
     // Max value of hdr_t: flush guard prevents sk_len from ever overflowing hdr_t.
@@ -262,29 +276,41 @@ void extract_superkmers_from_actg(
     }
     packed_buf[packed_bytes] = 0;
 
+    // Append forward slice [start, start+len), or its reverse complement when
+    // the superkmer's minimizer occurs reverse-complemented. The reverse
+    // complement is built on the fly from the forward copy, per superkmer.
+    const uint8_t* const fwd = packed_buf.data();
+    auto emit = [&](size_t p, size_t start, size_t len, bool min_forward) {
+        const auto sk_len  = static_cast<hdr_t>(len);
+        const auto min_pos = sk_no_min<k, m>;
+        if (canonical && !min_forward)
+            writers[p].append_packed_rc(fwd, start, sk_len, min_pos);
+        else
+            writers[p].append_packed(fwd, start, sk_len, min_pos);
+    };
+
     min_it.reset(seq);   // initialises from ASCII (called once per sequence — cheap)
     uint64_t prev_hash = min_it.hash();
     size_t   pid          = partition_fn(prev_hash);  // partition id
     size_t   sk_start     = 0;                        // superkmer start position in current sequence
+    // Minimizer orientation, taken on the superkmer's first k-mer.
+    bool     min_forward  = min_it.minimizer_is_forward();
 
     for (size_t pos = k; pos < seq_len; ++pos) {
         min_it.advance(seq[pos]);
         const uint64_t new_hash = min_it.hash();
         if (__builtin_expect(new_hash != prev_hash || pos - sk_start >= HDR_MAX, 0)) {
-            const auto sk_len  = static_cast<hdr_t>(pos - sk_start);
-            const auto min_pos = sk_no_min<k, m>;
-            writers[pid].append_packed(packed_buf.data(), sk_start, sk_len, min_pos);
+            emit(pid, sk_start, pos - sk_start, min_forward);
             flush_fn(writers, pid);
             ++sk_count;
             prev_hash    = new_hash;
             pid          = partition_fn(new_hash);
             sk_start     = pos - (k - 1);
+            min_forward  = min_it.minimizer_is_forward();
         }
     }
 
-    const auto sk_len  = static_cast<hdr_t>(seq_len - sk_start);
-    const auto min_pos = sk_no_min<k, m>;
-    writers[pid].append_packed(packed_buf.data(), sk_start, sk_len, min_pos);
+    emit(pid, sk_start, seq_len - sk_start, min_forward);
     flush_fn(writers, pid);
     ++sk_count;
 }
@@ -389,7 +415,7 @@ PartitionStats partition_kmers_gz_pc_impl(
                     extract_superkmers_from_actg<k, m, partition_m>(
                         chunk, chunk_len, partition_fn,
                         state.min_it, state.writers, state.kmers, state.superkmers,
-                        flush_fn, state.packed_buf);
+                        flush_fn, state.packed_buf, cfg.canonical);
                     ++state.seqs;
                 }
                 {
@@ -594,7 +620,7 @@ PartitionStats partition_kmers_gz_pc_impl(
                     extract_superkmers_from_actg<k, m, partition_m>(
                         chunk, chunk_len, partition_fn,
                         min_it, writers, local_kmers, local_superkmers, flush_fn,
-                        packed_buf);
+                        packed_buf, cfg.canonical);
                     ++local_seqs;
                 }
                 {
@@ -728,7 +754,7 @@ PartitionStats partition_kmers_impl(
                     if (stop.load(std::memory_order_relaxed)) return;
                     extract_superkmers_from_actg<k, m, partition_m>(
                         chunk, len, partition_fn, min_it, writers, local_kmers, local_superkmers,
-                        flush_fn, packed_buf);
+                        flush_fn, packed_buf, cfg.canonical);
                     ++local_seqs;
                 });
             }
@@ -930,7 +956,7 @@ PartitionStats partition_kmers_mem_impl(
                             extract_superkmers_from_actg<k, m, partition_m>(
                                 chunk, chunk_len, partition_fn,
                                 min_it, writers, local_kmers, local_superkmers, flush_fn,
-                                packed_buf);
+                                packed_buf, cfg.canonical);
                             ++local_seqs;
                         }
                         {
@@ -994,7 +1020,7 @@ PartitionStats partition_kmers_mem_impl(
                     if (stop.load(std::memory_order_relaxed)) return;
                     extract_superkmers_from_actg<k, m, partition_m>(
                         chunk, len, partition_fn, min_it, writers, local_kmers, local_superkmers,
-                        flush_fn, packed_buf);
+                        flush_fn, packed_buf, cfg.canonical);
                     ++local_seqs;
                 });
             }
