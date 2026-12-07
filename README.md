@@ -80,6 +80,18 @@ brew install llvm cmake
 
 ## Installation
 
+### With conda
+
+```bash
+conda install -c bioconda tuna-kmer
+```
+
+Linux and macOS (x86\_64). The package behaves like the default source build: odd k in [11, 63] plus k=127, with m chosen from k. For any other k, or to set `-m` yourself, build from source.
+
+> **Known issue (1.5.1), under update in Bioconda:** the current package only accepts k ∈ {21, 31, 51, 63, 127}, and `-k 63` or `-k 127` need `-m 19`.
+
+### From source
+
 ```bash
 git clone https://github.com/vicLeva/tuna.git
 cd tuna/
