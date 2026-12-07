@@ -528,10 +528,6 @@ void run_callback(const Config& cfg, Callback&& cb)
 //     Single instantiation. Any k ∈ [1,256], any m ∈ [1,k-1].
 //     cmake: -DFIXED_K=<k> -DFIXED_M=<m>
 //
-//   TUNA_CONDA_PROFILE  (for conda binary packaging)
-//     Curated subset: k ∈ {21,31,51,63,127}, 30 selected odd-m pairs.
-//     cmake: -DTUNA_CONDA_PROFILE=ON
-//
 // dispatch_generic is called by both the CLI and the library API.
 // It invokes f.template operator()<K, L>() for the matching (K, L) pair.
 
@@ -554,27 +550,6 @@ inline int dispatch_generic(uint16_t k, uint16_t m, F&& f)
     }
     f.template operator()<FIXED_K, FIXED_M>();
     return 0;
-
-#elif defined(TUNA_CONDA_PROFILE)
-    // ── Conda profile: curated k × m subset ──────────────────────────────────
-    // k ∈ {21, 31, 51, 63, 127}; odd m values most used in practice.
-    // 30 instantiations total — roughly 10× smaller binary than the full table.
-#define TDG(K, L)  if (k == (K) && m == (L)) { f.template operator()<K, L>(); return 0; }
-    TDG(21, 11); TDG(21, 13); TDG(21, 15); TDG(21, 17); TDG(21, 19);
-    TDG(31, 15); TDG(31, 17); TDG(31, 19); TDG(31, 21); TDG(31, 23);
-    TDG(51, 15); TDG(51, 17); TDG(51, 19); TDG(51, 21); TDG(51, 23); TDG(51, 25);
-    TDG(63, 15); TDG(63, 19); TDG(63, 21); TDG(63, 23); TDG(63, 25); TDG(63, 27);
-    TDG(127, 15); TDG(127, 19); TDG(127, 21); TDG(127, 23); TDG(127, 25); TDG(127, 27); TDG(127, 29); TDG(127, 31);
-#undef TDG
-    std::cerr << "tuna: error: unsupported k=" << k << " m=" << m << " in conda build\n"
-              << "  Conda build supports k ∈ {21,31,51,63,127} with odd m:\n"
-              << "    k=21  m ∈ {11,13,15,17,19}\n"
-              << "    k=31  m ∈ {15,17,19,21,23}\n"
-              << "    k=51  m ∈ {15,17,19,21,23,25}\n"
-              << "    k=63  m ∈ {15,19,21,23,25,27}\n"
-              << "    k=127 m ∈ {15,19,21,23,25,27,29,31}\n"
-              << "  For other k/m recompile with -DFIXED_K=" << k << " -DFIXED_M=" << m << "\n";
-    return 1;
 
 #else
     // ── Mode 2 / 3: full dispatch table ──────────────────────────────────────
@@ -844,7 +819,7 @@ inline int dispatch_generic(uint16_t k, uint16_t m, F&& f)
     }
 #endif
     return 1;
-#endif  // FIXED_K && FIXED_M / TUNA_CONDA_PROFILE / default
+#endif  // FIXED_K && FIXED_M / default
 }
 
 

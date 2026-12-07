@@ -24,8 +24,7 @@ set(KFF_VERSION_MINOR 0)
 FetchContent_Declare(
     kff_src
     GIT_REPOSITORY https://github.com/Kmer-File-Format/kff-cpp-api.git
-    GIT_TAG        main
-    GIT_SHALLOW    TRUE
+    GIT_TAG        5992b053839173429d7424810ba7ef539867f60c  # main, 2026-11-20; keep in step with conda/meta.yaml
 )
 FetchContent_MakeAvailable(kff_src)
 # kff_io.hpp was generated from a template until upstream 5992b05 (Nov 2026),
@@ -178,14 +177,6 @@ target_include_directories(tuna_lib SYSTEM INTERFACE
 # not — those are tuna's internal concern.
 target_compile_features(tuna_lib INTERFACE cxx_std_20)
 target_compile_options(tuna_lib INTERFACE ${TUNA_SIMD_FLAGS})
-# ── Conda packaging profile ────────────────────────────────────────────────────
-# Compiles only the k/m pairs needed for a conda binary:
-#   k ∈ {21, 31, 51, 63, 127}, each with a curated set of odd m values.
-# Produces ~27 template instantiations instead of ~270 — much smaller binary,
-# same zero-overhead runtime dispatch.
-# Usage: cmake .. -DTUNA_CONDA_PROFILE=ON
-option(TUNA_CONDA_PROFILE "Build with curated k/m subset for conda packaging" OFF)
-
 # By default tuna carries one minimizer length per k, the one auto_m(k) picks,
 # which is 28 template instantiations instead of 270 and most of the build
 # time. -m then only accepts that value. Turn this on to carry every m for
@@ -199,7 +190,6 @@ target_compile_definitions(tuna_lib INTERFACE
     TUNA_VERSION="${PROJECT_VERSION}"
     $<$<BOOL:${FIXED_K}>:FIXED_K=${FIXED_K}>
     $<$<BOOL:${FIXED_M}>:FIXED_M=${FIXED_M}>
-    $<$<BOOL:${TUNA_CONDA_PROFILE}>:TUNA_CONDA_PROFILE>
     $<$<BOOL:${TUNA_ALL_M}>:TUNA_ALL_M>
 )
 target_link_libraries(tuna_lib INTERFACE xxhash ${TUNA_ZLIB_TARGET} Threads::Threads kff_io)

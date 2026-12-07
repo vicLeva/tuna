@@ -18,29 +18,14 @@ void print_usage(const char* prog)
         "\n"
         "Options:\n"
         "  -k  <int>   k-mer length               [default: 31]\n"
-#if defined(TUNA_CONDA_PROFILE)
-        "              conda build supports: k ∈ {21, 31, 51, 63, 127}\n"
-        "              for other k values: https://github.com/vicLeva/tuna\n"
-#else
         "              this build accepts: odd values in [11,63], plus 127\n"
         "              for other values recompile with -DFIXED_K=<k> -DFIXED_M=<m>\n"
-#endif
         "  -m  <int>   partition minimizer length  [default: chosen from k]\n"
-#if defined(TUNA_CONDA_PROFILE)
-        "              conda build supports odd m per k:\n"
-        "                k=21  m ∈ {11,13,15,17,19}\n"
-        "                k=31  m ∈ {15,17,19,21,23}\n"
-        "                k=51  m ∈ {15,17,19,21,23,25}\n"
-        "                k=63  m ∈ {15,19,21,23,25,27}\n"
-        "                k=127 m ∈ {15,19,21,23,25,27,29,31}\n"
-        "              for other m values: https://github.com/vicLeva/tuna\n"
-#else
         "              left out, tuna picks it from k: 13 below k=31, 17 at or\n"
         "              above, which measured within 3.1% of the best m at every k\n"
         "              tested. This build carries that one m per k; to choose m\n"
         "              freely rebuild with -DTUNA_ALL_M=ON, or pin one pair with\n"
         "              -DFIXED_K=<k> -DFIXED_M=<m>\n"
-#endif
         "  -n  <int>   number of partitions        [default: auto, ~2 MB input/partition]\n"
         "  -t  <int>   worker threads              [default: 1]\n"
         "              phase 1: pipelined decompression, parsing, and partitioning\n"

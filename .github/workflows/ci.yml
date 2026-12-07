@@ -44,3 +44,32 @@ jobs:
           ' /tmp/out.tsv
 
           echo "Smoke test passed ($(wc -l < /tmp/out.tsv) k-mers)"
+
+  conda-build:
+    name: Linux (conda build flags)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same switches as conda/build.sh, minus the vendored sources.
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DTUNA_USE_ZLIB_NG=ON -DTUNA_MARCH_NATIVE=OFF -DCMAKE_CXX_FLAGS="-O3 -march=x86-64"
+
+      - name: Build
+        run: cmake --build build --target tuna -j$(nproc)
+
+      - name: Smoke test
+        run: |
+          # One 300 bp sequence, long enough for k=127.
+          awk 'BEGIN { srand(1); s = ""; for (i = 0; i < 300; i++) s = s substr("ACGT", int(rand() * 4) + 1, 1); print ">seq1"; print s }' > /tmp/test.fa
+
+          # Every k the package ships (odd k in [11, 63], plus 127) must run
+          # without -m and count exactly 300 - k + 1 k-mers.
+          for k in $(seq 11 2 63) 127; do
+            ./build/tuna -k $k -n 4 -t 1 /tmp/test.fa /tmp/out_$k.tsv > /dev/null
+            n=$(wc -l < /tmp/out_$k.tsv)
+            [ "$n" -eq $((300 - k + 1)) ] || { echo "k=$k: expected $((300 - k + 1)) k-mers, got $n"; exit 1; }
+          done
+
+          echo "Conda build smoke test passed"
