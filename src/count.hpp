@@ -33,6 +33,7 @@
 #include <utility>
 #include <algorithm>
 #include <iomanip>
+#include <sstream>
 #include <limits>
 #include <cassert>
 #include <type_traits>
@@ -140,18 +141,47 @@ public:
         (sorted ? n_sort_ : n_hash_).fetch_add(1, std::memory_order_relaxed);
     }
 
-    void report(bool quiet) const
+    // Machine-readable "key: value" lines, written like the run statistics
+    // (phase1:, unique_kmers: ...) whatever -hp says, so a benchmark log
+    // records which table each run used and, under auto, why. Nothing is
+    // written for the hash mode, which makes no choice.
+    void report() const
     {
-        if (mode_ == Phase2Mode::Hash || quiet) return;
-        const uint64_t unique = cal_unique_.load(std::memory_order_acquire);
-        std::cerr << "[phase2] hash_partitions=" << n_hash_.load()
-                  << " sort_partitions=" << n_sort_.load();
-        if (mode_ == Phase2Mode::Auto && unique > 0) {
-            std::cerr << " calibration_ratio=" << std::fixed << std::setprecision(3)
-                      << (static_cast<double>(cal_occ_.load()) / static_cast<double>(unique))
-                      << " threshold=" << max_ratio_;
+        if (mode_ == Phase2Mode::Hash) return;
+        const uint64_t n_hash = n_hash_.load();
+        const uint64_t n_sort = n_sort_.load();
+        std::ostringstream os;
+        os << "p2_mode: " << (mode_ == Phase2Mode::Sort ? "sort" : "auto") << "\n"
+           << "p2_hash_partitions: " << n_hash << "\n"
+           << "p2_sort_partitions: " << n_sort << "\n";
+        if (mode_ == Phase2Mode::Auto) {
+            const uint64_t unique = cal_unique_.load(std::memory_order_acquire);
+            const uint64_t occ    = cal_occ_.load(std::memory_order_relaxed);
+            os << "p2_threshold: " << max_ratio_ << "\n";
+            if (unique == 0) {
+                os << "p2_choice: hash\n"
+                   << "p2_reason: not calibrated, no partition with k-mers was"
+                      " counted by hash, so every partition used the hash table\n";
+            } else {
+                const double ratio = static_cast<double>(occ) / static_cast<double>(unique);
+                const bool   sort  = static_cast<double>(occ) < max_ratio_ * static_cast<double>(unique);
+                os << "p2_calibration_occurrences: " << occ << "\n"
+                   << "p2_calibration_distinct: " << unique << "\n"
+                   << "p2_calibration_ratio: " << std::fixed << std::setprecision(3) << ratio << "\n"
+                   << "p2_choice: " << (sort ? "sort" : "hash") << "\n"
+                   << "p2_reason: first partition counted by hash has "
+                   << ratio << " occurrences per distinct k-mer, "
+                   << (sort ? "below" : "at or above") << " the threshold "
+                   << std::defaultfloat << std::setprecision(6) << max_ratio_ << " (-p2r), so "
+                   << (sort ? "partitions started after it were sorted"
+                            : "every partition used the hash table");
+                if (sort)
+                    os << "; the " << n_hash << " partition(s) started before"
+                          " the measurement were counted by hash";
+                os << "\n";
+            }
         }
-        std::cerr << "\n";
+        std::cerr << os.str();
     }
 
 private:
@@ -1273,7 +1303,7 @@ std::pair<uint64_t, uint64_t> count_and_write(
         emit_debug_stats(part_infos, n_parts, cfg);
     if (cfg.debug_stats && cfg.dedup_mode != SuperkmerDedupMode::Off)
         emit_superkmer_dedup_stats(dedup_stats);
-    policy.report(cfg.hide_progress);
+    policy.report();
 
     return { total_inserted.load(), total_written.load() };
 }
@@ -1443,7 +1473,7 @@ std::pair<uint64_t, uint64_t> count_and_write_mem(
         emit_debug_stats(part_infos, n_parts, cfg);
     if (cfg.debug_stats && cfg.dedup_mode != SuperkmerDedupMode::Off)
         emit_superkmer_dedup_stats(dedup_stats);
-    policy.report(cfg.hide_progress);
+    policy.report();
 
     return { total_inserted.load(), total_written.load() };
 }
