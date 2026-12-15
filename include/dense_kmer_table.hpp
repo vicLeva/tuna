@@ -116,6 +116,10 @@ public:
     void prefetch(const kache_hash::Kmer_Window<k, l>&) const noexcept {}
     void prefetch_packed(const uint8_t*, uint16_t) const noexcept {}
 
+    // Counting is complete after the last upsert. Present so the harness can
+    // call finalize() on either phase-2 table (Sorted_Kmer_Table needs it).
+    void finalize() noexcept {}
+
     template <typename F>
     void for_each(F&& f) const { for (const auto& e : map_) f(e); }
 

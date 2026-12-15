@@ -36,6 +36,12 @@ void print_usage(const char* prog)
         "              controls in-memory vs disk pipeline selection and write-buffer\n"
         "              sizing; set lower than physical RAM to leave headroom for other\n"
         "              processes, or higher to force the in-memory pipeline\n"
+        "  -p2 <mode>  phase-2 counting: hash, sort or auto  [default: hash]\n"
+        "              hash: one hash table per partition\n"
+        "              sort: radix sort the partition's k-mers, then collapse runs\n"
+        "              auto: (experimental) sort when occurrences/distinct k-mers,\n"
+        "              measured on the first partition, is below -p2r\n"
+        "  -p2r <float> ratio threshold for -p2 auto        [default: 1.6]\n"
         "  -w  <dir>   working directory for temp files\n"
         "              [default: tuna_tmp/ next to output file]\n"
         "\n"
@@ -137,6 +143,27 @@ bool parse_args(int argc, char* argv[], Config& cfg)
             const uint64_t max_gb = std::numeric_limits<uint64_t>::max() >> 30;
             if (!parse_u64("-ram", v, max_gb, parsed_gb)) return false;
             cfg.ram_budget_bytes = parsed_gb << 30;
+        } else if (arg == "-p2") {
+            const char* v = next_val("-p2"); if (!v) return false;
+            const std::string_view mode(v);
+            if (mode == "hash")      cfg.phase2_mode = Phase2Mode::Hash;
+            else if (mode == "sort") cfg.phase2_mode = Phase2Mode::Sort;
+            else if (mode == "auto") cfg.phase2_mode = Phase2Mode::Auto;
+            else {
+                std::cerr << "tuna: error: -p2 must be hash, sort or auto, got: " << mode << "\n";
+                return false;
+            }
+        } else if (arg == "-p2r") {
+            const char* v = next_val("-p2r"); if (!v) return false;
+            try {
+                size_t pos = 0;
+                const double r = std::stod(v, &pos);
+                if (pos != std::string_view(v).size() || !(r > 0.0)) throw std::invalid_argument(v);
+                cfg.sort_max_ratio = r;
+            } catch (const std::exception&) {
+                std::cerr << "tuna: error: -p2r needs a positive number, got: " << v << "\n";
+                return false;
+            }
         } else if (arg == "-w") {
             const char* v = next_val("-w"); if (!v) return false;
             cfg.work_dir = v;

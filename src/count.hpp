@@ -49,6 +49,7 @@
 #include "xxHash/xxhash.h"
 #include "kache-hash/Streaming_Kmer_Hash_Table.hpp"
 #include "dense_kmer_table.hpp"
+#include "sorted_kmer_table.hpp"
 
 // Phase-2 counting table. kache-hash's quotienting table is still included for
 // Kmer, Kmer_Window and ResizeEvent, but no longer counts: measurements across
@@ -94,6 +95,84 @@ inline size_t partition_init_size(uint64_t cal, uint64_t total_kmers, size_t n_p
 }
 
 
+// ─── Phase-2 mode policy ──────────────────────────────────────────────────────
+//
+// Decides, partition by partition, whether to count with the hash table or by
+// sorting (Config::phase2_mode). Shared by both harnesses so they cannot drift.
+//
+// Auto measures the ratio occurrences / distinct k-mers on the first
+// partition that finishes by hash, then sorts every partition started after
+// that when the ratio is below cfg.sort_max_ratio. Partitions that start
+// before the measurement lands use the hash table.
+
+class Phase2Policy
+{
+public:
+    Phase2Policy(Phase2Mode mode, double max_ratio) noexcept
+        : mode_(mode), max_ratio_(max_ratio) {}
+
+    bool use_sort() const noexcept
+    {
+        switch (mode_) {
+            case Phase2Mode::Hash: return false;
+            case Phase2Mode::Sort: return true;
+            case Phase2Mode::Auto: break;
+        }
+        const uint64_t unique = cal_unique_.load(std::memory_order_acquire);
+        if (unique == 0) return false;
+        const uint64_t occ = cal_occ_.load(std::memory_order_relaxed);
+        return static_cast<double>(occ) < max_ratio_ * static_cast<double>(unique);
+    }
+
+    // Called after a partition counted by hash. Only the first call counts.
+    void record_hash_partition(uint64_t occurrences, uint64_t unique) noexcept
+    {
+        if (mode_ != Phase2Mode::Auto || unique == 0) return;
+        bool expected = false;
+        if (!claimed_.compare_exchange_strong(expected, true, std::memory_order_relaxed))
+            return;
+        cal_occ_.store(occurrences, std::memory_order_relaxed);
+        cal_unique_.store(unique, std::memory_order_release);
+    }
+
+    void count(bool sorted) noexcept
+    {
+        (sorted ? n_sort_ : n_hash_).fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void report(bool quiet) const
+    {
+        if (mode_ == Phase2Mode::Hash || quiet) return;
+        const uint64_t unique = cal_unique_.load(std::memory_order_acquire);
+        std::cerr << "[phase2] hash_partitions=" << n_hash_.load()
+                  << " sort_partitions=" << n_sort_.load();
+        if (mode_ == Phase2Mode::Auto && unique > 0) {
+            std::cerr << " calibration_ratio=" << std::fixed << std::setprecision(3)
+                      << (static_cast<double>(cal_occ_.load()) / static_cast<double>(unique))
+                      << " threshold=" << max_ratio_;
+        }
+        std::cerr << "\n";
+    }
+
+private:
+    Phase2Mode            mode_;
+    double                max_ratio_;
+    std::atomic<bool>     claimed_{false};
+    std::atomic<uint64_t> cal_occ_{0};
+    std::atomic<uint64_t> cal_unique_{0};
+    std::atomic<uint64_t> n_hash_{0};
+    std::atomic<uint64_t> n_sort_{0};
+};
+
+// Expected number of k-mer occurrences in one partition, used only to size
+// the sort buffer the first time a worker uses it.
+inline size_t partition_expected_occurrences(uint64_t total_kmers, size_t n_parts) noexcept
+{
+    if (n_parts == 0 || total_kmers == 0) return size_t(1) << 16;
+    return static_cast<size_t>(total_kmers / n_parts + total_kmers / n_parts / 8);
+}
+
+
 // ─── Debug stats ──────────────────────────────────────────────────────────────
 // Populated by count_partition when dbg != nullptr (-dbg flag).
 // coverage_hist is aggregated globally and written to debug_min_coverage.csv.
@@ -124,11 +203,12 @@ struct PartitionDebugInfo {
 //
 // Returns the total number of k-mer insertions (with multiplicity).
 
-template <uint16_t k, uint16_t m, bool canonical_ = true, typename Reader = SuperkmerReader<k, m>>
+template <uint16_t k, uint16_t m, bool canonical_ = true, typename Reader = SuperkmerReader<k, m>,
+          typename Table = phase2_table_t<k, false, uint32_t, m, canonical_>>
 uint64_t count_partition(
-    Reader&                                                                          reader,
-    phase2_table_t<k, false, uint32_t, m, canonical_>&        table,
-    typename phase2_table_t<k, false, uint32_t, m, canonical_>::Token& token,
+    Reader&                 reader,
+    Table&                  table,
+    typename Table::Token&  token,
     PartitionDebugInfo* dbg = nullptr)
 {
     using hdr_t = sk_hdr_t<k, m>;              // superkmer header type (local alias)
@@ -227,14 +307,15 @@ uint64_t count_partition(
 
 // Insert every k-mer represented by one packed superkmer, increasing counts by
 // multiplicity. This is the replay primitive for exact record aggregation.
-template <uint16_t k, uint16_t m, bool canonical_ = true>
+template <uint16_t k, uint16_t m, bool canonical_ = true,
+          typename Table = phase2_table_t<k, false, uint32_t, m, canonical_>>
 uint64_t count_initialized_superkmer_record(
     const uint8_t* packed,
     size_t len,
     uint32_t multiplicity,
     kache_hash::Kmer_Window<k, m>& win,
-    phase2_table_t<k, false, uint32_t, m, canonical_>& table,
-    typename phase2_table_t<k, false, uint32_t, m, canonical_>::Token& token)
+    Table& table,
+    typename Table::Token& token)
 {
     if (len < k || multiplicity == 0) return 0;
 
@@ -254,13 +335,14 @@ uint64_t count_initialized_superkmer_record(
     return static_cast<uint64_t>(multiplicity) * (len - k + 1);
 }
 
-template <uint16_t k, uint16_t m, bool canonical_ = true>
+template <uint16_t k, uint16_t m, bool canonical_ = true,
+          typename Table = phase2_table_t<k, false, uint32_t, m, canonical_>>
 uint64_t count_superkmer_record(
     const uint8_t* packed,
     size_t len,
     uint32_t multiplicity,
-    phase2_table_t<k, false, uint32_t, m, canonical_>& table,
-    typename phase2_table_t<k, false, uint32_t, m, canonical_>::Token& token)
+    Table& table,
+    typename Table::Token& token)
 {
     if (len < k || multiplicity == 0) return 0;
 
@@ -462,9 +544,10 @@ inline void emit_superkmer_dedup_stats(const SuperkmerDedupStats& stats)
 
 // ─── Output brick ─────────────────────────────────────────────────────────────
 
-template <uint16_t k, uint16_t m, bool mt_ = false, bool canonical_ = true>
+template <uint16_t k, uint16_t m, bool mt_ = false, bool canonical_ = true,
+          typename Table = phase2_table_t<k, mt_, uint32_t, m, canonical_>>
 uint64_t write_counts(
-    phase2_table_t<k, mt_, uint32_t, m, canonical_>& table,
+    Table& table,
     const Config&   cfg,
     std::string&    chunk,
     std::ofstream&  out,
@@ -604,9 +687,10 @@ private:
     std::array<Buffer, 4> buffers_;
 };
 
-template <uint16_t k, uint16_t m, bool mt_ = false, bool canonical_ = true>
+template <uint16_t k, uint16_t m, bool mt_ = false, bool canonical_ = true,
+          typename Table = phase2_table_t<k, mt_, uint32_t, m, canonical_>>
 uint64_t count_filtered(
-    const phase2_table_t<k, mt_, uint32_t, m, canonical_>& table,
+    const Table& table,
     const Config& cfg)
 {
     if (cfg.ci <= 1 && cfg.cx >= std::numeric_limits<uint32_t>::max())
@@ -629,9 +713,10 @@ uint64_t count_filtered(
 // concurrently, cb may be invoked from several threads simultaneously — the caller
 // is responsible for any needed synchronisation.
 
-template <uint16_t k, uint16_t m, bool mt_ = false, bool canonical_ = true, typename Callback>
+template <uint16_t k, uint16_t m, bool mt_ = false, bool canonical_ = true, typename Callback,
+          typename Table = phase2_table_t<k, mt_, uint32_t, m, canonical_>>
 uint64_t write_counts_callback(
-    phase2_table_t<k, mt_, uint32_t, m, canonical_>& table,
+    Table& table,
     const Config& cfg,
     Callback& cb)
 {
@@ -1027,12 +1112,15 @@ std::pair<uint64_t, uint64_t> count_and_write(
     if (cfg.debug_stats) part_infos.resize(n_parts);
     std::atomic<uint64_t> calibrated_unique{0};
     SuperkmerDedupStats dedup_stats;
+    Phase2Policy policy(cfg.phase2_mode, cfg.sort_max_ratio);
+    const size_t expected_occ = partition_expected_occurrences(total_kmers, n_parts);
 
     auto worker = [&](size_t /*tid*/) {
         try {
             typename table_t::Token token;
             std::string chunk;
             KffBatchWriter<k> kff_writer(kff_out);
+            tuna::SortScratch<k> sort_scratch;   // reused across this worker's partitions
 
             while (true) {
                 if (stop.load(std::memory_order_relaxed)) break;
@@ -1041,76 +1129,101 @@ std::pair<uint64_t, uint64_t> count_and_write(
                 const std::string path = partition_path(cfg.work_dir, p);
                 const uint64_t cal = calibrated_unique.load(std::memory_order_relaxed);
                 const size_t init_sz = partition_init_size(cal, total_kmers, n_parts);
-                table_t table(init_sz, 1);
-
                 PartitionDebugInfo* dbg = cfg.debug_stats ? &part_infos[p] : nullptr;
-                uint64_t ins;
-                {
-                    SuperkmerReader<k, m> reader(path);
-                    if (!reader.ok())
-                        throw std::runtime_error(
-                            "tuna: cannot open partition file for reading: " + path);
-                    ins =
-                        cfg.dedup_mode == SuperkmerDedupMode::Off
-                            ? count_partition<k, m, canonical_>(reader, table, token, dbg)
-                            : count_partition_aggregated<k, m, canonical_>(
-                                reader, cfg.dedup_mode, dedup_budget,
-                                table, token, dbg,
-                                cfg.debug_stats ? &dedup_stats : nullptr);
-                }
-                if (!cfg.keep_tmp) {
-                    std::error_code ec;
-                    std::filesystem::remove(path, ec);
-                }
-                total_inserted.fetch_add(ins, std::memory_order_relaxed);
-                if (cal == 0) {
-                    const uint64_t unique = static_cast<uint64_t>(table.size());
-                    if (unique > 0) {
-                        uint64_t expected = 0;
-                        calibrated_unique.compare_exchange_strong(
-                            expected, unique,
-                            std::memory_order_relaxed, std::memory_order_relaxed);
+
+                // Everything after counting is the same for both tables.
+                auto finish = [&](auto& table, uint64_t ins) {
+                    if (!cfg.keep_tmp) {
+                        std::error_code ec;
+                        std::filesystem::remove(path, ec);
                     }
-                }
+                    total_inserted.fetch_add(ins, std::memory_order_relaxed);
+                    if (cal == 0) {
+                        const uint64_t unique = static_cast<uint64_t>(table.size());
+                        if (unique > 0) {
+                            uint64_t expected = 0;
+                            calibrated_unique.compare_exchange_strong(
+                                expected, unique,
+                                std::memory_order_relaxed, std::memory_order_relaxed);
+                        }
+                    }
 
-                if (dbg) {
-                    dbg->init_sz     = init_sz;
-                    dbg->n_inserted  = ins;
-                    dbg->n_unique    = static_cast<uint64_t>(table.size());
-                    dbg->n_overflow  = table.overflow_insert_count();
-                    dbg->table_cap   = table.capacity();
-                    dbg->init_cap    = table.initial_capacity();
-                    dbg->n_buckets   = table.bucket_count();
-                    dbg->resize_log  = table.resize_log();
-                }
+                    if (dbg) {
+                        dbg->n_inserted  = ins;
+                        dbg->n_unique    = static_cast<uint64_t>(table.size());
+                        dbg->n_overflow  = table.overflow_insert_count();
+                        dbg->table_cap   = table.capacity();
+                        dbg->init_cap    = table.initial_capacity();
+                        dbg->n_buckets   = table.bucket_count();
+                        dbg->resize_log  = table.resize_log();
+                    }
 
-                // As in the in-memory harness: the output mode changes only
-                // this drain, never the counting above it.
-                uint64_t wrt;
-                if constexpr (std::is_same_v<Callback, NoCallback>) {
-                    wrt = kff_out
-                        ? kff_writer.write(table, cfg)
-                        : out ? write_counts<k, m>(table, cfg, chunk, *out, out_mutex)
-                              : count_filtered<k, m>(table, cfg);
-                } else {
-                    wrt = write_counts_callback<k, m, false, canonical_>(table, cfg, *cb);
-                }
-                total_written.fetch_add(wrt, std::memory_order_relaxed);
+                    // As in the in-memory harness: the output mode changes only
+                    // this drain, never the counting above it.
+                    uint64_t wrt;
+                    if constexpr (std::is_same_v<Callback, NoCallback>) {
+                        wrt = kff_out
+                            ? kff_writer.write(table, cfg)
+                            : out ? write_counts<k, m>(table, cfg, chunk, *out, out_mutex)
+                                  : count_filtered<k, m>(table, cfg);
+                    } else {
+                        wrt = write_counts_callback<k, m, false, canonical_>(table, cfg, *cb);
+                    }
+                    total_written.fetch_add(wrt, std::memory_order_relaxed);
 
-                // Collect per-partition overflow stats.
-                const uint64_t ov_cnt = table.overflow_insert_count();
-                if(ov_cnt > 0)
-                {
-                    ov_total.fetch_add(ov_cnt, std::memory_order_relaxed);
-                    auto top = table.overflow_top_minimizers(20);
-                    std::lock_guard<std::mutex> lg(ov_stats_mutex);
-                    for(auto& [bin, cnt] : top)
+                    // Collect per-partition overflow stats.
+                    const uint64_t ov_cnt = table.overflow_insert_count();
+                    if(ov_cnt > 0)
                     {
-                        auto it = std::find_if(ov_top_global.begin(), ov_top_global.end(),
-                                               [bin](const auto& e){ return e.first == bin; });
-                        if(it != ov_top_global.end()) it->second += cnt;
-                        else ov_top_global.emplace_back(bin, cnt);
+                        ov_total.fetch_add(ov_cnt, std::memory_order_relaxed);
+                        auto top = table.overflow_top_minimizers(20);
+                        std::lock_guard<std::mutex> lg(ov_stats_mutex);
+                        for(auto& [bin, cnt] : top)
+                        {
+                            auto it = std::find_if(ov_top_global.begin(), ov_top_global.end(),
+                                                   [bin](const auto& e){ return e.first == bin; });
+                            if(it != ov_top_global.end()) it->second += cnt;
+                            else ov_top_global.emplace_back(bin, cnt);
+                        }
                     }
+                };
+
+                const bool sorted = policy.use_sort();
+                policy.count(sorted);
+                if (sorted) {
+                    using sorted_t = tuna::Sorted_Kmer_Table<k, false, uint32_t, m, canonical_>;
+                    sorted_t table(sort_scratch, expected_occ);
+                    typename sorted_t::Token stoken;
+                    uint64_t ins;
+                    {
+                        SuperkmerReader<k, m> reader(path);
+                        if (!reader.ok())
+                            throw std::runtime_error(
+                                "tuna: cannot open partition file for reading: " + path);
+                        ins = count_partition<k, m, canonical_>(reader, table, stoken, dbg);
+                    }
+                    table.finalize();
+                    if (dbg) dbg->init_sz = expected_occ;
+                    finish(table, ins);
+                } else {
+                    table_t table(init_sz, 1);
+                    uint64_t ins;
+                    {
+                        SuperkmerReader<k, m> reader(path);
+                        if (!reader.ok())
+                            throw std::runtime_error(
+                                "tuna: cannot open partition file for reading: " + path);
+                        ins =
+                            cfg.dedup_mode == SuperkmerDedupMode::Off
+                                ? count_partition<k, m, canonical_>(reader, table, token, dbg)
+                                : count_partition_aggregated<k, m, canonical_>(
+                                    reader, cfg.dedup_mode, dedup_budget,
+                                    table, token, dbg,
+                                    cfg.debug_stats ? &dedup_stats : nullptr);
+                    }
+                    policy.record_hash_partition(ins, static_cast<uint64_t>(table.size()));
+                    if (dbg) dbg->init_sz = init_sz;
+                    finish(table, ins);
                 }
             }
             kff_writer.flush();
@@ -1160,6 +1273,7 @@ std::pair<uint64_t, uint64_t> count_and_write(
         emit_debug_stats(part_infos, n_parts, cfg);
     if (cfg.debug_stats && cfg.dedup_mode != SuperkmerDedupMode::Off)
         emit_superkmer_dedup_stats(dedup_stats);
+    policy.report(cfg.hide_progress);
 
     return { total_inserted.load(), total_written.load() };
 }
@@ -1213,12 +1327,15 @@ std::pair<uint64_t, uint64_t> count_and_write_mem(
     if (cfg.debug_stats) part_infos.resize(n_parts);
     std::atomic<uint64_t> calibrated_unique{0};
     SuperkmerDedupStats dedup_stats;
+    Phase2Policy policy(cfg.phase2_mode, cfg.sort_max_ratio);
+    const size_t expected_occ = partition_expected_occurrences(total_kmers, n_parts);
 
     auto worker = [&](size_t /*tid*/) {
       try {
         typename table_t::Token token;
         std::string chunk;
         KffBatchWriter<k> kff_writer(kff_out);
+        tuna::SortScratch<k> sort_scratch;   // reused across this worker's partitions
 
         while (true) {
             if (stop.load(std::memory_order_relaxed)) break;
@@ -1226,59 +1343,81 @@ std::pair<uint64_t, uint64_t> count_and_write_mem(
             if (p >= n_parts) break;
             const uint64_t cal = calibrated_unique.load(std::memory_order_relaxed);
             const size_t init_sz = partition_init_size(cal, total_kmers, n_parts);
-            table_t table(init_sz, 1);
-
             PartitionDebugInfo* dbg = cfg.debug_stats ? &part_infos[p] : nullptr;
 
-            uint64_t ins;
-            {
-                MemoryReader<k, m> reader(part_bufs[p]);
-                ins = cfg.dedup_mode == SuperkmerDedupMode::Off
-                    ? count_partition<k, m, canonical_, MemoryReader<k, m>>(
-                        reader, table, token, dbg)
-                    : count_partition_aggregated<k, m, canonical_>(
-                        reader, cfg.dedup_mode, dedup_budget,
-                        table, token, dbg,
-                        cfg.debug_stats ? &dedup_stats : nullptr);
-            }
-            // Release the buffer immediately after counting to cap peak RSS.
-            { std::string tmp; part_bufs[p].swap(tmp); }
+            // Everything after counting is the same for both tables.
+            auto finish = [&](auto& table, uint64_t ins) {
+                // Release the buffer immediately after counting to cap peak RSS.
+                { std::string tmp; part_bufs[p].swap(tmp); }
 
-            total_inserted.fetch_add(ins, std::memory_order_relaxed);
-            ov_total.fetch_add(table.overflow_insert_count(), std::memory_order_relaxed);
-            if (cal == 0) {
-                const uint64_t unique = static_cast<uint64_t>(table.size());
-                if (unique > 0) {
-                    uint64_t expected = 0;
-                    calibrated_unique.compare_exchange_strong(
-                        expected, unique,
-                        std::memory_order_relaxed, std::memory_order_relaxed);
+                total_inserted.fetch_add(ins, std::memory_order_relaxed);
+                ov_total.fetch_add(table.overflow_insert_count(), std::memory_order_relaxed);
+                if (cal == 0) {
+                    const uint64_t unique = static_cast<uint64_t>(table.size());
+                    if (unique > 0) {
+                        uint64_t expected = 0;
+                        calibrated_unique.compare_exchange_strong(
+                            expected, unique,
+                            std::memory_order_relaxed, std::memory_order_relaxed);
+                    }
                 }
-            }
 
-            if (dbg) {
-                dbg->init_sz     = init_sz;
-                dbg->n_inserted  = ins;
-                dbg->n_unique    = static_cast<uint64_t>(table.size());
-                dbg->n_overflow  = table.overflow_insert_count();
-                dbg->table_cap   = table.capacity();
-                dbg->init_cap    = table.initial_capacity();
-                dbg->n_buckets   = table.bucket_count();
-                dbg->resize_log  = table.resize_log();
-            }
+                if (dbg) {
+                    dbg->n_inserted  = ins;
+                    dbg->n_unique    = static_cast<uint64_t>(table.size());
+                    dbg->n_overflow  = table.overflow_insert_count();
+                    dbg->table_cap   = table.capacity();
+                    dbg->init_cap    = table.initial_capacity();
+                    dbg->n_buckets   = table.bucket_count();
+                    dbg->resize_log  = table.resize_log();
+                }
 
-            // The only thing an output mode changes is this drain. Everything
-            // above it, the dedup decision included, is shared by every caller.
-            uint64_t wrt;
-            if constexpr (std::is_same_v<Callback, NoCallback>) {
-                wrt = kff_out
-                    ? kff_writer.write(table, cfg)
-                    : out ? write_counts<k, m>(table, cfg, chunk, *out, out_mutex)
-                          : count_filtered<k, m>(table, cfg);
+                // The only thing an output mode changes is this drain. Everything
+                // above it, the dedup decision included, is shared by every caller.
+                uint64_t wrt;
+                if constexpr (std::is_same_v<Callback, NoCallback>) {
+                    wrt = kff_out
+                        ? kff_writer.write(table, cfg)
+                        : out ? write_counts<k, m>(table, cfg, chunk, *out, out_mutex)
+                              : count_filtered<k, m>(table, cfg);
+                } else {
+                    wrt = write_counts_callback<k, m, false, canonical_>(table, cfg, *cb);
+                }
+                total_written.fetch_add(wrt, std::memory_order_relaxed);
+            };
+
+            const bool sorted = policy.use_sort();
+            policy.count(sorted);
+            if (sorted) {
+                using sorted_t = tuna::Sorted_Kmer_Table<k, false, uint32_t, m, canonical_>;
+                sorted_t table(sort_scratch, expected_occ);
+                typename sorted_t::Token stoken;
+                uint64_t ins;
+                {
+                    MemoryReader<k, m> reader(part_bufs[p]);
+                    ins = count_partition<k, m, canonical_, MemoryReader<k, m>>(
+                        reader, table, stoken, dbg);
+                }
+                table.finalize();
+                if (dbg) dbg->init_sz = expected_occ;
+                finish(table, ins);
             } else {
-                wrt = write_counts_callback<k, m, false, canonical_>(table, cfg, *cb);
+                table_t table(init_sz, 1);
+                uint64_t ins;
+                {
+                    MemoryReader<k, m> reader(part_bufs[p]);
+                    ins = cfg.dedup_mode == SuperkmerDedupMode::Off
+                        ? count_partition<k, m, canonical_, MemoryReader<k, m>>(
+                            reader, table, token, dbg)
+                        : count_partition_aggregated<k, m, canonical_>(
+                            reader, cfg.dedup_mode, dedup_budget,
+                            table, token, dbg,
+                            cfg.debug_stats ? &dedup_stats : nullptr);
+                }
+                policy.record_hash_partition(ins, static_cast<uint64_t>(table.size()));
+                if (dbg) dbg->init_sz = init_sz;
+                finish(table, ins);
             }
-            total_written.fetch_add(wrt, std::memory_order_relaxed);
         }
         kff_writer.flush();
       } catch (...) {
@@ -1304,6 +1443,7 @@ std::pair<uint64_t, uint64_t> count_and_write_mem(
         emit_debug_stats(part_infos, n_parts, cfg);
     if (cfg.debug_stats && cfg.dedup_mode != SuperkmerDedupMode::Off)
         emit_superkmer_dedup_stats(dedup_stats);
+    policy.report(cfg.hide_progress);
 
     return { total_inserted.load(), total_written.load() };
 }
