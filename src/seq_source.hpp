@@ -11,14 +11,15 @@
 //
 // All input types (plain/gz, FASTA/FASTQ) are handled uniformly by helicase SIMD
 // parsers.  Plain files use zero-copy mmap (MmapInput).  GZ files stream through
-// GzInput, a zlib-backed Block-producer that satisfies the helicase input interface.
+// GzInput, a Block-producer over GzReader (zlib, or ISA-L with TUNA_USE_ISAL)
+// that satisfies the helicase input interface.
 //
 // GzInput is also usable directly — e.g. in producer-consumer harnesses that need
 // to decompress and parse independently from SeqSource.
 
 #include "nt_hash.hpp"
 #include <helicase.hpp>
-#include <zlib.h>
+#include "gz_reader.hpp"
 #include <string>
 #include <vector>
 #include <deque>
@@ -45,7 +46,7 @@ static constexpr helicase::Config HELICASE_ACTG =
 
 
 // ── GzInput ───────────────────────────────────────────────────────────────────
-// helicase-compatible Block-producer backed by zlib gz decompression.
+// helicase-compatible Block-producer backed by GzReader (zlib or ISA-L).
 // RANDOM_ACCESS = false; use with FastaParser<CFG, GzInput> / FastqParser<CFG, GzInput>.
 // The constructor eagerly reads the first block so first_byte() is available before
 // any call to next().
@@ -53,7 +54,7 @@ static constexpr helicase::Config HELICASE_ACTG =
 class GzInput {
     static constexpr size_t BUF_SIZE = 1u << 18;   // 256 KB buffer
 
-    gzFile gz_   = nullptr;
+    std::unique_ptr<GzReader> gz_;
     bool   eof_  = false;
     std::vector<uint8_t> buf_;
     size_t buf_start_ = 0;
@@ -76,8 +77,7 @@ class GzInput {
             buf_start_ = pos_;
         }
         while (buf_fill_ < buf_.size() && !eof_) {
-            int n = gzread(gz_, buf_.data() + buf_fill_,
-                           static_cast<unsigned>(buf_.size() - buf_fill_));
+            const long n = gz_->read(buf_.data() + buf_fill_, buf_.size() - buf_fill_);
             if (n <= 0) { eof_ = true; break; }
             buf_fill_ += static_cast<size_t>(n);
         }
@@ -87,24 +87,22 @@ public:
     static constexpr bool RANDOM_ACCESS = false;
 
     explicit GzInput(const std::string& path) : buf_(BUF_SIZE) {
-        gz_ = gzopen(path.c_str(), "rb");
-        if (!gz_) throw std::runtime_error("Cannot open: " + path);
-        gzbuffer(gz_, 256u << 10);
-        int n = gzread(gz_, buf_.data(), static_cast<unsigned>(buf_.size()));
-        if (n <= 0) { gzclose(gz_); gz_ = nullptr; throw std::runtime_error("Cannot read: " + path); }
+        gz_ = std::make_unique<GzReader>();
+        if (!gz_->open(path, 256u << 10)) throw std::runtime_error(gz_->error());
+        const long n = gz_->read(buf_.data(), buf_.size());
+        if (n <= 0) throw std::runtime_error(gz_->error().empty() ? "Cannot read: " + path : gz_->error());
         buf_fill_   = static_cast<size_t>(n);
         first_byte_ = buf_[0];
-        // eof_ is detected lazily by refill() when gzread returns 0.
+        // eof_ is detected lazily by refill() when the reader returns 0.
     }
-    ~GzInput() { if (gz_) gzclose(gz_); }
+    ~GzInput() = default;
     GzInput(const GzInput&) = delete;
     GzInput& operator=(const GzInput&) = delete;
     GzInput(GzInput&& o) noexcept
-        : gz_(o.gz_), eof_(o.eof_), buf_(std::move(o.buf_)),
+        : gz_(std::move(o.gz_)), eof_(o.eof_), buf_(std::move(o.buf_)),
           buf_start_(o.buf_start_), buf_fill_(o.buf_fill_), pos_(o.pos_),
           cur_ptr_(o.cur_ptr_), cur_size_(o.cur_size_), first_byte_(o.first_byte_) {
         std::memcpy(block_, o.block_, 64);
-        o.gz_ = nullptr;
     }
 
     helicase::Block next() noexcept {
@@ -186,17 +184,16 @@ class AsyncGzInput {
 
     static void decompress(State* state, const std::string& path) noexcept
     {
-        gzFile gz = gzopen(path.c_str(), "rb");
-        if (!gz) {
+        GzReader gz;
+        if (!gz.open(path, 1u << 20)) {
             {
                 std::lock_guard<std::mutex> lk(state->mutex);
-                state->error = "Cannot open: " + path;
+                state->error = gz.error();
                 state->done = true;
             }
             state->cv.notify_all();
             return;
         }
-        gzbuffer(gz, 1u << 20);
 
         bool eof = false;
         while (!eof) {
@@ -213,15 +210,11 @@ class AsyncGzInput {
 
             buf->size = 0;
             while (buf->size < BUF_SIZE) {
-                const int n = gzread(
-                    gz, buf->data.get() + buf->size,
-                    static_cast<unsigned>(BUF_SIZE - buf->size));
+                const long n = gz.read(buf->data.get() + buf->size, BUF_SIZE - buf->size);
                 if (n < 0) {
-                    int errnum = 0;
-                    const char* msg = gzerror(gz, &errnum);
                     {
                         std::lock_guard<std::mutex> lk(state->mutex);
-                        state->error = msg ? msg : "gzip decompression failed";
+                        state->error = gz.error();
                     }
                     eof = true;
                     break;
@@ -243,7 +236,7 @@ class AsyncGzInput {
             state->cv.notify_all();
         }
 
-        gzclose(gz);
+        gz.close();
         {
             std::lock_guard<std::mutex> lk(state->mutex);
             state->done = true;

@@ -28,6 +28,8 @@
 #include <atomic>
 #include <exception>
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <chrono>
 
 
@@ -331,10 +333,28 @@ PartitionStats partition_kmers_gz_pc_impl(
     // assemblies. Read files overlap each parser with an inflater, then reclaim
     // that thread-budget slot for counting when its input is exhausted.
     const bool async_input = n_threads >= 3 && !all_gz_fasta;
-    const size_t n_producers = std::min(
-        gz_paths.size(), std::max(size_t(1), n_threads / 4));
-    const size_t n_consumers = n_threads -
-        n_producers * (async_input ? size_t(2) : size_t(1));
+    // EXPERIMENTAL (feat/isal-inflate): phase 1 on fastq.gz is bound by
+    // inflation with the default of n_threads/4 producers. Two environment
+    // knobs, to measure before settling on a rule:
+    //   TUNA_GZ_PRODUCERS=P   number of producers (parser + inflater each)
+    //   TUNA_GZ_EXTRA=1       async inflaters do not take a slot of -t
+    //                         (as mkc does), so consumers keep n_threads - P
+    const auto env_size = [](const char* name, size_t dflt) {
+        const char* v = std::getenv(name);
+        return (v && *v) ? static_cast<size_t>(std::strtoull(v, nullptr, 10)) : dflt;
+    };
+    const bool inflaters_extra = async_input && env_size("TUNA_GZ_EXTRA", 0) != 0;
+    const size_t slots_per_producer =
+        (async_input && !inflaters_extra) ? size_t(2) : size_t(1);
+    const size_t max_producers = std::max<size_t>(1, (n_threads - 1) / slots_per_producer);
+    const size_t n_producers = std::min({
+        gz_paths.size(), max_producers,
+        std::max(size_t(1), env_size("TUNA_GZ_PRODUCERS", n_threads / 4))});
+    const size_t n_consumers = n_threads - n_producers * slots_per_producer;
+    if (std::getenv("TUNA_GZ_VERBOSE"))
+        std::fprintf(stderr, "gz_pc: inflate=%s producers=%zu consumers=%zu async=%d extra=%d\n",
+                     GzReader::backend, n_producers, n_consumers,
+                     int(async_input), int(inflaters_extra));
 
     std::deque<Batch>       queue;
     std::deque<Batch>       free_batches;
@@ -627,7 +647,7 @@ PartitionStats partition_kmers_gz_pc_impl(
     // AsyncGzInput consumes one thread-budget slot per producer. Keep its
     // replacement asleep until that producer has finished all input, then use
     // the released slot to help drain the remaining partition backlog.
-    if (async_input) {
+    if (async_input && !inflaters_extra) {
         for (size_t t = 0; t < n_producers; ++t) {
             threads.emplace_back([&] {
                 {

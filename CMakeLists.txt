@@ -85,6 +85,27 @@ else()
     set(TUNA_ZLIB_TARGET ZLIB::ZLIB)
 endif()
 
+# ── ISA-L: optional faster gzip inflate (experimental) ─────────────────────────
+# isal_inflate is about 1.4-1.5x faster than zlib-ng's on the paper's fastq.gz.
+# Off by default. Needs an installed ISA-L (libisal + igzip_lib.h); point
+# ISAL_ROOT at its prefix if it is not on the default search path, e.g.
+#   cmake .. -DTUNA_USE_ISAL=ON -DISAL_ROOT=/path/to/isa-l/prefix
+# zlib stays linked: it is still used for writing and by the dependencies.
+option(TUNA_USE_ISAL "Inflate gzip input with ISA-L instead of zlib" OFF)
+if(TUNA_USE_ISAL)
+    find_path(ISAL_INCLUDE_DIR igzip_lib.h HINTS ${ISAL_ROOT} PATH_SUFFIXES include include/isa-l)
+    find_library(ISAL_LIBRARY NAMES libisal.a isal HINTS ${ISAL_ROOT} PATH_SUFFIXES lib lib64)
+    if(NOT ISAL_INCLUDE_DIR OR NOT ISAL_LIBRARY)
+        message(FATAL_ERROR "TUNA_USE_ISAL=ON but ISA-L was not found (set ISAL_ROOT)")
+    endif()
+    message(STATUS "tuna: gzip inflate with ISA-L (${ISAL_LIBRARY})")
+    add_library(tuna_isal INTERFACE)
+    target_include_directories(tuna_isal SYSTEM INTERFACE ${ISAL_INCLUDE_DIR})
+    target_link_libraries(tuna_isal INTERFACE ${ISAL_LIBRARY})
+    target_compile_definitions(tuna_isal INTERFACE TUNA_USE_ISAL)
+    set(TUNA_ISAL_TARGET tuna_isal)
+endif()
+
 # L1 cache line size required by kache-hash internals.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     execute_process(
@@ -192,7 +213,7 @@ target_compile_definitions(tuna_lib INTERFACE
     $<$<BOOL:${FIXED_M}>:FIXED_M=${FIXED_M}>
     $<$<BOOL:${TUNA_ALL_M}>:TUNA_ALL_M>
 )
-target_link_libraries(tuna_lib INTERFACE xxhash ${TUNA_ZLIB_TARGET} Threads::Threads kff_io)
+target_link_libraries(tuna_lib INTERFACE xxhash ${TUNA_ISAL_TARGET} ${TUNA_ZLIB_TARGET} Threads::Threads kff_io)
 
 # ── tuna — CLI executable (only when tuna is the top-level project) ────────────
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
