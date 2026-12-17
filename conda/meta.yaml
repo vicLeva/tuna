@@ -7,8 +7,8 @@ package:
 source:
   - url: https://github.com/vicLeva/tuna/archive/refs/tags/v{{ version }}.tar.gz
     sha256: 0000000000000000000000000000000000000000000000000000000000000000  # TODO: sha256 of the v1.6.0 tarball, once tagged
-  - url: https://github.com/Kmer-File-Format/kff-cpp-api/archive/5992b053839173429d7424810ba7ef539867f60c.tar.gz
-    sha256: 2a3c14a194a47c3167ffa4bb98758f6988a483dd62fe3920fad5a3cc51616ecf
+  - url: https://github.com/Kmer-File-Format/kff-cpp-api/archive/37ce857efe7fe79019a765a8e397b7b105e06967.tar.gz
+    sha256: 7789418f7828811e5823d6d1acfdf6b78dbb6d508b69f39a4e94c9b718add598
     folder: kff_src
   - url: https://github.com/martinus/unordered_dense/archive/refs/tags/v4.10.0.tar.gz
     sha256: 3a3ab0abd80cbfd6b8f86becf9f82fc0961230abcea2d34a8b1035c59d5dd24d

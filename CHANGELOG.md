@@ -38,7 +38,7 @@
   Peak memory stays below 3 GB on the read sets.
 
 ### Fixes
-- **Build on macOS with Homebrew LLVM**. kff-cpp-api uses `uint`, which the macOS SDK does not always define, and a plain `make` also built kff-cpp-api's own targets. tuna now declares `uint` for its `kff_io` target on Apple platforms and leaves kff-cpp-api's targets out of the default build.
+- **Build on macOS with Homebrew LLVM**. kff-cpp-api 1.1 used `uint`, which the macOS SDK does not always define ([kff-cpp-api#25](https://github.com/Kmer-File-Format/kff-cpp-api/issues/25), fixed upstream in 1.2), and a plain `make` also built kff-cpp-api's own targets. tuna now uses kff-cpp-api 1.2 and leaves its targets out of the default build.
 
 ### Packaging and tests
 - **Conda recipe**: builds with ISA-L (`isa-l` host dependency).
@@ -50,7 +50,7 @@
 ## 1.5.2
 
 - The conda package uses the default build. The 1.5.1 package only accepted k in {21, 31, 51, 63, 127} and failed at k = 63 and 127 without `-m`.
-- kff-cpp-api is pinned to 5992b05. CMake configures `kff_io.hpp` only when upstream still ships the template.
+- kff-cpp-api is pinned to v1.2 (37ce857). CMake configures `kff_io.hpp` only when upstream still ships the template.
 - CI job for the conda build flags, and a conda section in the README.
 - Scripts: one downloads the benchmark datasets (`scripts/fetch_data.sh`), and `scripts/smoke_test.sh` is new. Only the scripts behind the paper's numbers are kept.
 - README: refreshed benchmarks, pipeline figure, citation.

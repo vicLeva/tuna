@@ -24,12 +24,12 @@ set(KFF_VERSION_MINOR 0)
 FetchContent_Declare(
     kff_src
     GIT_REPOSITORY https://github.com/Kmer-File-Format/kff-cpp-api.git
-    GIT_TAG        5992b053839173429d7424810ba7ef539867f60c  # main, 2026-11-20; keep in step with conda/meta.yaml
+    GIT_TAG        37ce857efe7fe79019a765a8e397b7b105e06967  # v1.2, 2026-12-17; keep in step with conda/meta.yaml
 )
 FetchContent_MakeAvailable(kff_src)
 # kff's own CMakeLists adds targets of its own ('kff' and others) that tuna
 # never uses; keep them out of `make` so a plain build compiles only tuna's
-# kff_io (with the macOS fix below).
+# kff_io.
 set_property(DIRECTORY ${kff_src_BINARY_DIR} PROPERTY EXCLUDE_FROM_ALL TRUE)
 # kff_io.hpp was generated from a template until upstream 5992b05 (Nov 2026),
 # which ships it as a normal header carrying its own version macros. Configure
@@ -43,14 +43,6 @@ if(EXISTS ${kff_src_SOURCE_DIR}/kff_io.hpp.in)
 endif()
 add_library(kff_io STATIC ${kff_src_SOURCE_DIR}/kff_io.cpp)
 target_compile_options(kff_io PRIVATE -w)
-# kff_io.cpp uses `uint`, a non-standard typedef that glibc always provides
-# but the macOS SDK hides in some configurations: clang then stops on
-# "unknown type name 'uint'". Declare it ourselves there.
-# Remove once https://github.com/Kmer-File-Format/kff-cpp-api/issues/25 is fixed.
-if(APPLE)
-    target_compile_options(kff_io PRIVATE
-        -include ${CMAKE_CURRENT_SOURCE_DIR}/cmake/kff_uint_compat.h)
-endif()
 target_include_directories(kff_io SYSTEM PUBLIC
     ${kff_src_SOURCE_DIR}
     ${CMAKE_BINARY_DIR}
