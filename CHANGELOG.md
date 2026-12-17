@@ -37,9 +37,13 @@
 
   Peak memory stays below 3 GB on the read sets.
 
+### Fixes
+- **Build on macOS with Homebrew LLVM**. kff-cpp-api uses `uint`, which the macOS SDK does not always define, and a plain `make` also built kff-cpp-api's own targets. tuna now declares `uint` for its `kff_io` target on Apple platforms and leaves kff-cpp-api's targets out of the default build.
+
 ### Packaging and tests
 - **Conda recipe**: builds with ISA-L (`isa-l` host dependency).
-- **CI**: new job that builds ISA-L from source and checks gzipped FASTQ counts against plain FASTQ.
+- **CI**: new job that builds ISA-L from source and checks gzipped FASTQ counts against plain FASTQ (`scripts/ci_gz_test.sh`).
+- **CI on Linux AArch64 and macOS Apple Silicon**: default build with ISA-L, gz test, radix sort unit tests and `test_phase2_modes.sh`. On a build failure, compiler errors are copied to the job's annotations.
 - **Unit tests** for the radix sort (`-DTUNA_BUILD_TESTS=ON`).
 - **`scripts/test_phase2_modes.sh`** checks that hash, sort and auto give identical counts, and that they match KMC 3 when it is installed.
 
