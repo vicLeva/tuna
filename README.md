@@ -29,6 +29,8 @@ Phase 1 parsing uses a C++ port of [helicase](https://github.com/imartayan/helic
   - [Reproducing](#reproducing)
   - [Results](#results)
 
+Changes between versions are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ---
 
 ## How it works
@@ -61,6 +63,20 @@ Partitions are processed in parallel across threads (up to `-n` partitions at a 
 
 All other dependencies ([zlib-ng](https://github.com/zlib-ng/zlib-ng), [kff-cpp-api](https://github.com/Kmer-File-Format/kff-cpp-api)) are fetched and built automatically by CMake — no manual installation needed.
 
+**Optional: [ISA-L](https://github.com/intel/isa-l)**, for gzip decompression about 1.5× faster than zlib-ng. Phase 1 on gzipped reads is bound by decompression, so this matters on large `fastq.gz` inputs. CMake picks it up automatically (`-DTUNA_USE_ISAL=AUTO`, the default):
+- it first looks for an installed copy. Set `-DISAL_ROOT=<prefix>` if it is not on the default search path;
+- otherwise it builds ISA-L 2.32.1 from source, on Linux x86-64 when [nasm](https://www.nasm.us/) ≥ 2.14 is installed, and on Linux AArch64;
+- otherwise it falls back to zlib, with a configure message saying why.
+
+`-DTUNA_USE_ISAL=ON` fails instead of falling back, and `OFF` disables ISA-L. `tuna --version` shows which inflater the binary uses.
+
+| platform | to get ISA-L |
+|---|---|
+| Debian/Ubuntu | `sudo apt-get install nasm` (built from source) or `libisal-dev` |
+| Fedora/RHEL | `sudo dnf install nasm` or `isa-l-devel` |
+| macOS | `brew install isa-l` |
+| conda | `conda install -c conda-forge isa-l`, then `-DISAL_ROOT=$CONDA_PREFIX` |
+
 **Debian/Ubuntu:**
 ```bash
 sudo apt-get install build-essential cmake
@@ -86,7 +102,7 @@ brew install llvm cmake
 conda install -c bioconda tuna-kmer
 ```
 
-Linux and macOS (x86\_64). The package behaves like the default source build: odd k in [11, 63] plus k=127, with m chosen from k. For any other k, or to set `-m` yourself, build from source.
+Linux and macOS (x86\_64). From 1.6.0 the package decompresses gzip with ISA-L. It behaves like the default source build: odd k in [11, 63] plus k=127, with m chosen from k. For any other k, or to set `-m` yourself, build from source.
 
 ### From source
 
@@ -189,10 +205,11 @@ Instead of listing files directly, you can pass `@list.txt` where `list.txt` is 
 |------|----------|---------|-------------|
 | `-k` | `<int>` | `31` | k-mer length. Odd values in `[11, 63]` plus `127` in the default build. Any value in `[2, 256]`, even ones included, needs a build with both `-DFIXED_K=k` and `-DFIXED_M=m`; `-k` must then match it. See [k range](#k-range-and-compile-time-specialisation). |
 | `-t` | `<int>` | `1` | Number of threads. Compressed phase 1 pipelines decompression, parsing, and partitioning; phase 2 parallelizes over partitions. |
+| `-gt` | `<int>` | `-t` / 2 | Gzip inflate threads, **on top of** `-t`; gzipped FASTQ with `-t` ≥ 3 only. Each one decompresses a file for one reader thread of `-t`, and the rest of `-t` partitions. `-gt 0` keeps decompression within `-t`, so `-t` is then the total thread count. At `-t 8` on the paper's read sets, the default was 16 to 36 % faster overall than `-gt 0`. |
 | `-ci` | `<int>` | `1` | Minimum count to report |
 | `-cx` | `<int>` | `max` | Maximum count to report |
 | `-ram` | `<int>` | auto | RAM budget in GB. Phase 1 starts in memory when the estimated superkmer size fits the budget and goes to disk otherwise; if the budget is reached mid-run, the partitions held in memory are spilled to disk and the run finishes on the disk path. Also sizes write buffers. Set lower than physical RAM to leave headroom for other processes, or higher to keep phase 1 in memory |
-| `-p2` | `hash`, `sort` or `auto` | `hash` | How phase 2 counts a partition. `hash`: one hash table per partition. `sort`: append the partition's k-mers to an array, radix sort it (binned by the top bits while reading, then each bin sorted in cache) and collapse runs; output order within a partition is then lexicographic. `auto` (experimental): decide per partition, sorting it when its estimated occurrences / distinct k-mers is below `-p2r` and its sort buffers fit the thread's share of `-ram`, and hashing it otherwise. All three give identical counts. |
+| `-p2` | `hash`, `sort` or `auto` | `auto` | How phase 2 counts a partition. `hash`: one hash table per partition. `sort`: append the partition's k-mers to an array, radix sort it (binned by the top bits while reading, then each bin sorted in cache) and collapse runs; output order within a partition is then lexicographic. `auto`: decide per partition, sorting it when its estimated occurrences / distinct k-mers is below `-p2r` and its sort buffers fit the thread's share of `-ram`, and hashing it otherwise. All three give identical counts. |
 | `-p2r` | `<float>` | `2` | Ratio threshold for `-p2 auto`. Measured at k = 31: sorting wins at a ratio of about 1.6 and loses at about 3. |
 | `-w` | `<dir>` | next to output | Working directory for temporary partition files. |
 | `-kff` | — | off | Write output in [KFF binary format](https://github.com/Kmer-File-Format/kff-reference) instead of TSV. Auto-detected from a `.kff` output extension. |

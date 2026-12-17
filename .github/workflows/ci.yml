@@ -45,6 +45,39 @@ jobs:
 
           echo "Smoke test passed ($(wc -l < /tmp/out.tsv) k-mers)"
 
+  isal:
+    name: Linux (ISA-L built from source)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nasm
+        run: sudo apt-get update && sudo apt-get install -y nasm
+
+      # TUNA_USE_ISAL=ON: fail rather than fall back to zlib.
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFIXED_K=31 -DTUNA_USE_ISAL=ON
+
+      - name: Build
+        run: cmake --build build --target tuna -j$(nproc)
+
+      - name: Gzipped FASTQ gives the same counts as plain FASTQ
+        run: |
+          ./build/tuna --version 2>&1 | grep -q "isa-l" || { echo "not built with ISA-L"; exit 1; }
+          # Two gzipped FASTQ files (one of them multi-member), so phase 1 runs
+          # the gzip reader threads (-t 4, -gt 2).
+          awk 'BEGIN { srand(7); for (r = 0; r < 4000; r++) { s = ""; for (i = 0; i < 150; i++) s = s substr("ACGT", int(rand() * 4) + 1, 1); print "@r" r; print s; print "+"; q = ""; for (i = 0; i < 150; i++) q = q "I"; print q } }' > /tmp/a.fq
+          head -8000 /tmp/a.fq > /tmp/b1.fq; tail -n +8001 /tmp/a.fq > /tmp/b2.fq
+          gzip -c /tmp/b1.fq > /tmp/r1.fq.gz
+          { gzip -c /tmp/b1.fq; gzip -c /tmp/b2.fq; } > /tmp/r2.fq.gz
+          cat /tmp/b1.fq /tmp/b2.fq > /tmp/plain.fq
+          ./build/tuna -k 31 -t 4 -gt 2 /tmp/r1.fq.gz /tmp/r2.fq.gz /tmp/gz.tsv
+          ./build/tuna -k 31 -t 1 /tmp/b1.fq /tmp/plain.fq /tmp/plain.tsv
+          sort /tmp/gz.tsv > /tmp/gz.sorted; sort /tmp/plain.tsv > /tmp/plain.sorted
+          cmp /tmp/gz.sorted /tmp/plain.sorted
+          echo "ISA-L test passed ($(wc -l < /tmp/gz.tsv) k-mers)"
+
   conda-build:
     name: Linux (conda build flags)
     runs-on: ubuntu-latest

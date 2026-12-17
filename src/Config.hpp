@@ -48,7 +48,7 @@ enum class SuperkmerDedupMode : uint8_t {
 //   Auto  decide per partition: sort when its estimated ratio occurrences /
 //         distinct k-mers is below Config::sort_max_ratio and its sort
 //         buffers fit the thread's RAM share, hash otherwise (see
-//         Phase2Policy in src/count.hpp). Experimental.
+//         Phase2Policy in src/count.hpp). The default.
 enum class Phase2Mode : uint8_t {
     Hash,
     Sort,
@@ -63,6 +63,10 @@ struct Config {
     uint16_t     l              = 0;  // 0 = auto: resolved to auto_m(k) by the CLI
     uint32_t     num_partitions = 0;    // 0 = auto-tune from input size (set in main)
     uint32_t     num_threads    = 1;  // worker threads: phase 1 over files, phase 2 over partitions
+    // Gzipped FASTQ input, phase 1: number of inflate threads that run on top
+    // of num_threads, each feeding one reader. -1 = auto (num_threads / 2);
+    // 0 = inflate inside the num_threads budget. See partition_kmers_gz_pc_impl.
+    int32_t      gz_threads     = -1;
     uint32_t     ci             = 1;  // minimum count to report
     uint64_t     cx             = std::numeric_limits<uint64_t>::max(); // maximum count
     bool         hide_progress  = false;
@@ -74,7 +78,7 @@ struct Config {
     bool         canonical     = true;  // count canonical k-mers (lex-min of k-mer and RC); set false with -b
     uint64_t     ram_budget_bytes = 0; // 0 = auto-detect available RAM
     SuperkmerDedupMode dedup_mode = SuperkmerDedupMode::Auto;
-    Phase2Mode   phase2_mode    = Phase2Mode::Hash;
+    Phase2Mode   phase2_mode    = Phase2Mode::Auto;
     // Phase2Mode::Auto sorts a partition when its estimated occurrences /
     // distinct k-mers is below this value. Measured at -t 8, k = 31: sorting
     // wins on Tara (ratio ~1.6, phase 2 184 s against 322 s by hash) and loses

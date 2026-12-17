@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.17)
-project(tuna VERSION 1.5.2 LANGUAGES CXX C)
+project(tuna VERSION 1.6.0 LANGUAGES CXX C)
 
 # Default to Release if no build type is specified.
 # Only set when tuna is the top-level project — do not override the parent's choice.
@@ -85,25 +85,127 @@ else()
     set(TUNA_ZLIB_TARGET ZLIB::ZLIB)
 endif()
 
-# ── ISA-L: optional faster gzip inflate (experimental) ─────────────────────────
+# ── ISA-L: faster gzip inflate ─────────────────────────────────────────────────
 # isal_inflate is about 1.4-1.5x faster than zlib-ng's on the paper's fastq.gz.
-# Off by default. Needs an installed ISA-L (libisal + igzip_lib.h); point
-# ISAL_ROOT at its prefix if it is not on the default search path, e.g.
-#   cmake .. -DTUNA_USE_ISAL=ON -DISAL_ROOT=/path/to/isa-l/prefix
-# zlib stays linked: it is still used for writing and by the dependencies.
-option(TUNA_USE_ISAL "Inflate gzip input with ISA-L instead of zlib" OFF)
-if(TUNA_USE_ISAL)
-    find_path(ISAL_INCLUDE_DIR igzip_lib.h HINTS ${ISAL_ROOT} PATH_SUFFIXES include include/isa-l)
-    find_library(ISAL_LIBRARY NAMES libisal.a isal HINTS ${ISAL_ROOT} PATH_SUFFIXES lib lib64)
-    if(NOT ISAL_INCLUDE_DIR OR NOT ISAL_LIBRARY)
-        message(FATAL_ERROR "TUNA_USE_ISAL=ON but ISA-L was not found (set ISAL_ROOT)")
+# TUNA_USE_ISAL:
+#   AUTO (default)  use an installed ISA-L (libisal + igzip_lib.h; point
+#                   ISAL_ROOT at its prefix if needed), else build ISA-L from
+#                   source where that is safe (Linux x86-64 with nasm >= 2.14,
+#                   Linux AArch64), else inflate with zlib.
+#   ON              the same, but fail instead of falling back to zlib; also
+#                   tries the source build on macOS.
+#   OFF             zlib only.
+# -DTUNA_FETCH_ISAL=OFF disables the source build (packagers).
+# zlib stays linked either way: it is used for writing and by the dependencies.
+set(TUNA_USE_ISAL AUTO CACHE STRING "Inflate gzip input with ISA-L: AUTO, ON or OFF")
+set_property(CACHE TUNA_USE_ISAL PROPERTY STRINGS AUTO ON OFF)
+option(TUNA_FETCH_ISAL "Build ISA-L from source when no installed copy is found" ON)
+
+string(TOUPPER "${TUNA_USE_ISAL}" _tuna_isal_mode)
+if(_tuna_isal_mode MATCHES "^(ON|YES|TRUE|Y|1)$")
+    set(_tuna_isal_mode ON)
+elseif(_tuna_isal_mode MATCHES "^(OFF|NO|FALSE|N|0)$")
+    set(_tuna_isal_mode OFF)
+elseif(NOT _tuna_isal_mode STREQUAL "AUTO")
+    message(FATAL_ERROR "TUNA_USE_ISAL must be AUTO, ON or OFF, got '${TUNA_USE_ISAL}'")
+endif()
+
+set(TUNA_ISAL_TARGET "")
+set(_tuna_isal_why "TUNA_USE_ISAL=OFF")
+if(NOT _tuna_isal_mode STREQUAL "OFF")
+    # 1. An installed copy (system package, conda-forge isa-l, Homebrew, ISAL_ROOT).
+    find_path(ISAL_INCLUDE_DIR igzip_lib.h
+        HINTS ${ISAL_ROOT} ENV ISAL_ROOT PATH_SUFFIXES include include/isa-l)
+    find_library(ISAL_LIBRARY NAMES libisal.a isal
+        HINTS ${ISAL_ROOT} ENV ISAL_ROOT PATH_SUFFIXES lib lib64)
+    if(ISAL_INCLUDE_DIR AND ISAL_LIBRARY)
+        add_library(tuna_isal INTERFACE)
+        target_include_directories(tuna_isal SYSTEM INTERFACE ${ISAL_INCLUDE_DIR})
+        target_link_libraries(tuna_isal INTERFACE ${ISAL_LIBRARY})
+        set(TUNA_ISAL_TARGET tuna_isal)
+        message(STATUS "tuna: gzip inflate with ISA-L, installed (${ISAL_LIBRARY})")
+    elseif(TUNA_FETCH_ISAL)
+        # 2. Build the pinned release from source (ISA-L's own Makefile.unx).
+        set(_tuna_isal_why "no installed ISA-L, and no source build on this platform")
+        string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _tuna_cpu)
+        set(_tuna_isal_cpu "")
+        if(_tuna_cpu MATCHES "^(x86_64|amd64)$")
+            find_program(NASM_EXECUTABLE nasm)
+            set(_tuna_nasm_ok FALSE)
+            if(NASM_EXECUTABLE)
+                execute_process(COMMAND ${NASM_EXECUTABLE} -v
+                    OUTPUT_VARIABLE _tuna_nasm_v ERROR_QUIET)
+                if(_tuna_nasm_v MATCHES "version ([0-9]+\\.[0-9]+)"
+                   AND NOT CMAKE_MATCH_1 VERSION_LESS 2.14)
+                    set(_tuna_nasm_ok TRUE)
+                endif()
+            endif()
+            if(_tuna_nasm_ok)
+                set(_tuna_isal_cpu x86_64)
+                set(_tuna_isal_as ${NASM_EXECUTABLE})
+                set(_tuna_isal_arch "")
+                if(APPLE)
+                    set(_tuna_isal_arch Darwin)
+                endif()
+            else()
+                set(_tuna_isal_why "no installed ISA-L, and building it needs nasm >= 2.14")
+            endif()
+        elseif(_tuna_cpu MATCHES "^(aarch64|arm64)$")
+            set(_tuna_isal_cpu aarch64)
+            set(_tuna_isal_as "${CMAKE_C_COMPILER} -D__ASSEMBLY__")
+            set(_tuna_isal_arch aarch64)
+        endif()
+        # The source build is tested on Linux; on macOS only with ON.
+        if(_tuna_isal_cpu AND APPLE AND NOT _tuna_isal_mode STREQUAL "ON")
+            set(_tuna_isal_cpu "")
+            set(_tuna_isal_why "no installed ISA-L (brew install isa-l), source build only with TUNA_USE_ISAL=ON on macOS")
+        endif()
+        find_program(TUNA_MAKE_EXECUTABLE NAMES gmake make)
+        if(_tuna_isal_cpu AND NOT TUNA_MAKE_EXECUTABLE)
+            set(_tuna_isal_cpu "")
+            set(_tuna_isal_why "no installed ISA-L, and building it needs make")
+        endif()
+        if(_tuna_isal_cpu)
+            if(POLICY CMP0135)
+                cmake_policy(SET CMP0135 NEW)
+            endif()
+            include(ExternalProject)
+            set(_tuna_isal_src ${CMAKE_BINARY_DIR}/_deps/isal-src)
+            ExternalProject_Add(isal_ext
+                URL       https://github.com/intel/isa-l/archive/refs/tags/v2.32.1.tar.gz
+                URL_HASH  SHA256=d9f7179ab0e14a3db9b610fac22793854a1435e8423ec9ce07f4cbedc5f92f5e
+                SOURCE_DIR        ${_tuna_isal_src}
+                BUILD_IN_SOURCE   TRUE
+                CONFIGURE_COMMAND ""
+                BUILD_COMMAND     ${TUNA_MAKE_EXECUTABLE} -f Makefile.unx lib
+                                  "CC=${CMAKE_C_COMPILER}" "AS=${_tuna_isal_as}"
+                                  "arch=${_tuna_isal_arch}" "host_cpu=${_tuna_isal_cpu}"
+                INSTALL_COMMAND   ""
+                BUILD_BYPRODUCTS  ${_tuna_isal_src}/bin/isa-l.a
+            )
+            add_library(isal_static STATIC IMPORTED GLOBAL)
+            set_target_properties(isal_static PROPERTIES
+                IMPORTED_LOCATION ${_tuna_isal_src}/bin/isa-l.a)
+            add_dependencies(isal_static isal_ext)
+            add_library(tuna_isal INTERFACE)
+            target_include_directories(tuna_isal SYSTEM INTERFACE ${_tuna_isal_src}/include)
+            target_link_libraries(tuna_isal INTERFACE isal_static)
+            set(TUNA_ISAL_TARGET tuna_isal)
+            message(STATUS "tuna: gzip inflate with ISA-L 2.32.1, built from source (${_tuna_isal_cpu})")
+        endif()
+    else()
+        set(_tuna_isal_why "no installed ISA-L, and TUNA_FETCH_ISAL=OFF")
     endif()
-    message(STATUS "tuna: gzip inflate with ISA-L (${ISAL_LIBRARY})")
-    add_library(tuna_isal INTERFACE)
-    target_include_directories(tuna_isal SYSTEM INTERFACE ${ISAL_INCLUDE_DIR})
-    target_link_libraries(tuna_isal INTERFACE ${ISAL_LIBRARY})
+endif()
+
+if(TUNA_ISAL_TARGET)
     target_compile_definitions(tuna_isal INTERFACE TUNA_USE_ISAL)
-    set(TUNA_ISAL_TARGET tuna_isal)
+elseif(_tuna_isal_mode STREQUAL "ON")
+    message(FATAL_ERROR "TUNA_USE_ISAL=ON but ISA-L is not available: ${_tuna_isal_why}. "
+                        "Install it (e.g. conda install -c conda-forge isa-l, apt install libisal-dev) "
+                        "or set ISAL_ROOT to its prefix.")
+else()
+    message(STATUS "tuna: gzip inflate with zlib (${_tuna_isal_why})")
 endif()
 
 # L1 cache line size required by kache-hash internals.

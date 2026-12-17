@@ -333,28 +333,31 @@ PartitionStats partition_kmers_gz_pc_impl(
     // assemblies. Read files overlap each parser with an inflater, then reclaim
     // that thread-budget slot for counting when its input is exhausted.
     const bool async_input = n_threads >= 3 && !all_gz_fasta;
-    // EXPERIMENTAL (feat/isal-inflate): phase 1 on fastq.gz is bound by
-    // inflation with the default of n_threads/4 producers. Two environment
-    // knobs, to measure before settling on a rule:
-    //   TUNA_GZ_PRODUCERS=P   number of producers (parser + inflater each)
-    //   TUNA_GZ_EXTRA=1       async inflaters do not take a slot of -t
-    //                         (as mkc does), so consumers keep n_threads - P
-    const auto env_size = [](const char* name, size_t dflt) {
-        const char* v = std::getenv(name);
-        return (v && *v) ? static_cast<size_t>(std::strtoull(v, nullptr, 10)) : dflt;
-    };
-    const bool inflaters_extra = async_input && env_size("TUNA_GZ_EXTRA", 0) != 0;
+    // Gzipped FASTQ: a reader (one thread of -t) parses the stream that its
+    // own inflate thread decompresses. With cfg.gz_threads = G > 0 those
+    // inflate threads run on top of -t, as in mkc: G readers, G inflate
+    // threads and n_threads - G partitioning consumers. G = 0 keeps inflation
+    // inside the -t budget: n_threads / 4 readers, each taking two slots.
+    // Phase 1 on fastq.gz is bound by inflation. Measured at -t 8 with ISA-L
+    // on the paper's read sets (Tara, Gallus, Human3): G = 4 and G = 2 are
+    // within noise on Tara and Gallus, G = 4 is 5 % faster on Human3, and
+    // G = 0 makes the whole run 16 to 36 % slower. Default: n_threads / 2.
+    const size_t gz_extra = !async_input ? size_t(0)
+        : cfg.gz_threads < 0 ? std::max<size_t>(1, n_threads / 2)
+        : static_cast<size_t>(cfg.gz_threads);
+    const bool inflaters_extra = gz_extra > 0;
     const size_t slots_per_producer =
         (async_input && !inflaters_extra) ? size_t(2) : size_t(1);
     const size_t max_producers = std::max<size_t>(1, (n_threads - 1) / slots_per_producer);
     const size_t n_producers = std::min({
         gz_paths.size(), max_producers,
-        std::max(size_t(1), env_size("TUNA_GZ_PRODUCERS", n_threads / 4))});
+        inflaters_extra ? gz_extra : std::max<size_t>(1, n_threads / 4)});
     const size_t n_consumers = n_threads - n_producers * slots_per_producer;
-    if (std::getenv("TUNA_GZ_VERBOSE"))
-        std::fprintf(stderr, "gz_pc: inflate=%s producers=%zu consumers=%zu async=%d extra=%d\n",
-                     GzReader::backend, n_producers, n_consumers,
-                     int(async_input), int(inflaters_extra));
+    if (!cfg.hide_progress)
+        std::fprintf(stderr, "      gzip input: %s inflate, %zu reader%s%s, %zu partitioning thread%s\n",
+                     GzReader::backend, n_producers, n_producers > 1 ? "s" : "",
+                     !async_input ? "" : inflaters_extra ? " + as many inflate threads" : " (inflating within -t)",
+                     n_consumers, n_consumers > 1 ? "s" : "");
 
     std::deque<Batch>       queue;
     std::deque<Batch>       free_batches;

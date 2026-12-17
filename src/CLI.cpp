@@ -30,16 +30,19 @@ void print_usage(const char* prog)
         "  -t  <int>   worker threads              [default: 1]\n"
         "              phase 1: pipelined decompression, parsing, and partitioning\n"
         "              phase 2: parallel over partitions  (capped at -n)\n"
+        "  -gt <int>   gzip inflate threads, on top of -t  [default: -t / 2]\n"
+        "              gzipped FASTQ only: each inflate thread decompresses a file\n"
+        "              for one reader thread of -t. 0 keeps inflation within -t\n"
         "  -ci <int>   minimum k-mer count         [default: 1]\n"
         "  -cx <int>   maximum k-mer count         [default: max]\n"
         "  -ram <int>  RAM budget in GB            [default: auto-detect available RAM]\n"
         "              controls in-memory vs disk pipeline selection and write-buffer\n"
         "              sizing; set lower than physical RAM to leave headroom for other\n"
         "              processes, or higher to force the in-memory pipeline\n"
-        "  -p2 <mode>  phase-2 counting: hash, sort or auto  [default: hash]\n"
+        "  -p2 <mode>  phase-2 counting: hash, sort or auto  [default: auto]\n"
         "              hash: one hash table per partition\n"
         "              sort: radix sort the partition's k-mers, then collapse runs\n"
-        "              auto: (experimental) per partition: sort when its estimated\n"
+        "              auto: per partition: sort when its estimated\n"
         "              occurrences/distinct k-mers is below -p2r and its sort\n"
         "              buffers fit the thread's RAM share, else hash\n"
         "  -p2r <float> ratio threshold for -p2 auto        [default: 2]\n"
@@ -74,7 +77,11 @@ bool parse_args(int argc, char* argv[], Config& cfg)
         if (arg == "-h" || arg == "--help") return false;
 
         if (arg == "-v" || arg == "--version") {
-            std::cerr << "tuna " << TUNA_VERSION << "\n";
+#ifdef TUNA_USE_ISAL
+            std::cerr << "tuna " << TUNA_VERSION << " (gzip inflate: isa-l)\n";
+#else
+            std::cerr << "tuna " << TUNA_VERSION << " (gzip inflate: zlib)\n";
+#endif
             std::exit(0);
         }
 
@@ -138,6 +145,11 @@ bool parse_args(int argc, char* argv[], Config& cfg)
             uint64_t parsed = 0;
             if (!parse_u64("-t", v, std::numeric_limits<uint32_t>::max(), parsed)) return false;
             cfg.num_threads = static_cast<uint32_t>(parsed);
+        } else if (arg == "-gt") {
+            const char* v = next_val("-gt"); if (!v) return false;
+            uint64_t parsed = 0;
+            if (!parse_u64("-gt", v, 1024, parsed)) return false;
+            cfg.gz_threads = static_cast<int32_t>(parsed);
         } else if (arg == "-ram") {
             const char* v = next_val("-ram"); if (!v) return false;
             uint64_t parsed_gb = 0;

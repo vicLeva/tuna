@@ -1,4 +1,4 @@
-{% set version = "1.5.2" %}
+{% set version = "1.6.0" %}
 
 package:
   name: tuna-kmer
@@ -6,7 +6,7 @@ package:
 
 source:
   - url: https://github.com/vicLeva/tuna/archive/refs/tags/v{{ version }}.tar.gz
-    sha256: 83606d7666d2732e34c64ba89b8292252c2eb83dfd2451190da8fd072cba31a8
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000  # TODO: sha256 of the v1.6.0 tarball, once tagged
   - url: https://github.com/Kmer-File-Format/kff-cpp-api/archive/5992b053839173429d7424810ba7ef539867f60c.tar.gz
     sha256: 2a3c14a194a47c3167ffa4bb98758f6988a483dd62fe3920fad5a3cc51616ecf
     folder: kff_src
@@ -28,6 +28,8 @@ requirements:
     - {{ stdlib('c') }}
     - cmake >=3.17
     - make
+  host:
+    - isa-l   # gzip inflate (TUNA_USE_ISAL=ON); its run_exports add the runtime dependency
   run:
     - libgcc-ng   # [linux]
     - libstdcxx-ng  # [linux]
