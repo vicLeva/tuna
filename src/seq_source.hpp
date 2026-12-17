@@ -45,6 +45,14 @@ static constexpr helicase::Config HELICASE_ACTG =
     & ~helicase::advanced::RETURN_RECORD;
 
 
+// Error for a gzip file that decompresses to nothing (a valid but empty
+// archive, or a 0-byte file), worded like helicase's "Empty file" for plain input.
+inline std::string empty_gz_message(const std::string& path)
+{
+    return "Empty file (no data after decompression): " + path;
+}
+
+
 // ── GzInput ───────────────────────────────────────────────────────────────────
 // helicase-compatible Block-producer backed by GzReader (zlib or ISA-L).
 // RANDOM_ACCESS = false; use with FastaParser<CFG, GzInput> / FastqParser<CFG, GzInput>.
@@ -90,7 +98,8 @@ public:
         gz_ = std::make_unique<GzReader>();
         if (!gz_->open(path, 256u << 10)) throw std::runtime_error(gz_->error());
         const long n = gz_->read(buf_.data(), buf_.size());
-        if (n <= 0) throw std::runtime_error(gz_->error().empty() ? "Cannot read: " + path : gz_->error());
+        if (n < 0) throw std::runtime_error(gz_->error().empty() ? "Cannot read: " + path : gz_->error());
+        if (n == 0) throw std::runtime_error(empty_gz_message(path));
         buf_fill_   = static_cast<size_t>(n);
         first_byte_ = buf_[0];
         // eof_ is detected lazily by refill() when the reader returns 0.
@@ -289,7 +298,8 @@ public:
                 error = state_->error;
             }
             shutdown();
-            throw std::runtime_error(error.empty() ? "Cannot read: " + path : error);
+            // No error and no buffer: the stream ended before yielding a byte.
+            throw std::runtime_error(error.empty() ? empty_gz_message(path) : error);
         }
         first_byte_ = current_->data[0];
     }

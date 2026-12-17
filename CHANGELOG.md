@@ -38,6 +38,7 @@
   Peak memory stays below 3 GB on the read sets.
 
 ### Fixes
+- **Clearer error on empty gzip input.** A `.gz` file that decompresses to nothing (a valid empty archive, or a 0-byte file) was reported as `Cannot read: <path>`, as if it were an I/O failure. It is now `Empty file (no data after decompression): <path>`, like the `Empty file` error for plain input.
 - **Build on macOS with Homebrew LLVM**. kff-cpp-api 1.1 used `uint`, which the macOS SDK does not always define ([kff-cpp-api#25](https://github.com/Kmer-File-Format/kff-cpp-api/issues/25), fixed upstream in 1.2), and a plain `make` also built kff-cpp-api's own targets. tuna now uses kff-cpp-api 1.2 and leaves its targets out of the default build.
 
 ### Packaging and tests
