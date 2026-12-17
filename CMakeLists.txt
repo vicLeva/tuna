@@ -46,6 +46,7 @@ target_compile_options(kff_io PRIVATE -w)
 # kff_io.cpp uses `uint`, a non-standard typedef that glibc always provides
 # but the macOS SDK hides in some configurations: clang then stops on
 # "unknown type name 'uint'". Declare it ourselves there.
+# Remove once https://github.com/Kmer-File-Format/kff-cpp-api/issues/25 is fixed.
 if(APPLE)
     target_compile_options(kff_io PRIVATE
         -include ${CMAKE_CURRENT_SOURCE_DIR}/cmake/kff_uint_compat.h)
