@@ -7,14 +7,16 @@ on:
 
 jobs:
   build-and-test:
-    name: Linux
+    name: Linux (zlib)
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v4
 
+      # TUNA_USE_ISAL=OFF: the gz test below covers the zlib reader; the other
+      # jobs cover ISA-L.
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFIXED_K=31
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DFIXED_K=31 -DTUNA_USE_ISAL=OFF
 
       - name: Build
         run: cmake --build build --target tuna -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
@@ -45,6 +47,9 @@ jobs:
 
           echo "Smoke test passed ($(wc -l < /tmp/out.tsv) k-mers)"
 
+      - name: Gzipped input (same counts as plain, truncated and empty files fail)
+        run: bash scripts/ci_gz_test.sh ./build/tuna zlib
+
   isal:
     name: Linux (ISA-L built from source)
     runs-on: ubuntu-latest
@@ -62,7 +67,7 @@ jobs:
       - name: Build
         run: cmake --build build --target tuna -j$(nproc)
 
-      - name: Gzipped FASTQ gives the same counts as plain FASTQ
+      - name: Gzipped input (same counts as plain, truncated and empty files fail)
         run: bash scripts/ci_gz_test.sh ./build/tuna isa-l
 
   # ARM and macOS: ISA-L (built from source on Linux AArch64, from Homebrew
@@ -105,7 +110,7 @@ jobs:
         run: |
           grep -m 20 -E "error[: ]" build.log | sed 's/^/::error::/' || true
 
-      - name: Gzipped FASTQ gives the same counts as plain FASTQ
+      - name: Gzipped input (same counts as plain, truncated and empty files fail)
         run: bash scripts/ci_gz_test.sh ./build/tuna isa-l
 
       - name: Radix sort unit tests

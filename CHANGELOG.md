@@ -44,7 +44,7 @@
 
 ### Packaging and tests
 - **Conda recipe**: builds with ISA-L (`isa-l` host dependency).
-- **CI**: new job that builds ISA-L from source and checks gzipped FASTQ counts against plain FASTQ (`scripts/ci_gz_test.sh`).
+- **CI**: new job that builds ISA-L from source and checks gzipped FASTQ counts against plain FASTQ (`scripts/ci_gz_test.sh`). The test also checks that a truncated `.gz` fails with `Truncated` and an empty one with `Empty file`, as FASTA and FASTQ, through both gzip readers. The Linux job builds with `-DTUNA_USE_ISAL=OFF` and runs it too, so the test covers zlib as well as ISA-L.
 - **CI on Linux AArch64 and macOS Apple Silicon**: default build with ISA-L, gz test, radix sort unit tests and `test_phase2_modes.sh`. On a build failure, compiler errors are copied to the job's annotations.
 - **Unit tests** for the radix sort (`-DTUNA_BUILD_TESTS=ON`).
 - **`scripts/test_phase2_modes.sh`** checks that hash, sort and auto give identical counts, and that they match KMC 3 when it is installed.
