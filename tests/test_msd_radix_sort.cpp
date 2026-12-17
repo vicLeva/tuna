@@ -117,6 +117,40 @@ int run_suite(std::mt19937_64& rng)
     return failures;
 }
 
+
+// sort_u64_low_bits: keys share every bit at or above `bits` (one bin of the
+// sorted table), the low bits are random, few-distinct or all equal.
+int run_low_bits_suite(std::mt19937_64& rng)
+{
+    const std::vector<std::size_t> sizes = {0, 1, 2, 47, 48, 49, 95, 96, 97, 300, 1000,
+                                            17000, 70000, 300000};
+    const std::vector<int> bit_counts = {1, 6, 8, 9, 20, 50, 56, 62};
+    std::vector<uint32_t> hist;
+    int failures = 0;
+    for (std::size_t n : sizes) {
+        for (int bits : bit_counts) {
+            for (int kind = 0; kind < 3; ++kind) {
+                const uint64_t low  = bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;
+                const uint64_t high = rng() & ~low;
+                std::vector<uint64_t> pool(kind == 1 ? 7 : 1);
+                for (auto& x : pool) x = rng() & low;
+                std::vector<uint64_t> keys(n), tmp(n);
+                for (auto& x : keys)
+                    x = high | (kind == 0 ? (rng() & low) : pool[rng() % pool.size()]);
+                std::vector<uint64_t> ref = keys;
+                std::sort(ref.begin(), ref.end());
+                tuna::sort_u64_low_bits(keys.data(), tmp.data(), n, bits, hist);
+                if (keys != ref) {
+                    std::cerr << "FAIL sort_u64_low_bits n=" << n << " bits=" << bits
+                              << " kind=" << kind << "\n";
+                    ++failures;
+                }
+            }
+        }
+    }
+    return failures;
+}
+
 int parse_seed(int argc, char** argv)
 {
     for (int i = 1; i + 1 < argc; ++i) {
@@ -134,6 +168,7 @@ int main(int argc, char** argv)
     failures += run_suite<1>(rng);
     failures += run_suite<2>(rng);
     failures += run_suite<4>(rng);
+    failures += run_low_bits_suite(rng);
     if (failures) {
         std::cerr << failures << " case(s) failed\n";
         return 1;

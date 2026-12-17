@@ -45,10 +45,10 @@ enum class SuperkmerDedupMode : uint8_t {
 //   Hash  insert every k-mer into a hash table (the historical path).
 //   Sort  append every k-mer to an array, radix sort it, collapse runs
 //         (KMC-style; see include/sorted_kmer_table.hpp).
-//   Auto  count the first partition by hash to measure the ratio
-//         occurrences / distinct k-mers, then sort every later partition
-//         when that ratio is below Config::sort_max_ratio. Experimental: the
-//         threshold has not been calibrated yet.
+//   Auto  decide per partition: sort when its estimated ratio occurrences /
+//         distinct k-mers is below Config::sort_max_ratio and its sort
+//         buffers fit the thread's RAM share, hash otherwise (see
+//         Phase2Policy in src/count.hpp). Experimental.
 enum class Phase2Mode : uint8_t {
     Hash,
     Sort,
@@ -75,10 +75,9 @@ struct Config {
     uint64_t     ram_budget_bytes = 0; // 0 = auto-detect available RAM
     SuperkmerDedupMode dedup_mode = SuperkmerDedupMode::Auto;
     Phase2Mode   phase2_mode    = Phase2Mode::Hash;
-    // Phase2Mode::Auto sorts a partition when occurrences / distinct k-mers,
-    // measured on the first partition, is below this value. 1.6 is where the
-    // two paths use the same memory for k <= 32 (16 B per occurrence for the
-    // sort against ~26 B per distinct k-mer for unordered_dense); the time
-    // crossover is still to be measured.
-    double       sort_max_ratio = 1.6;
+    // Phase2Mode::Auto sorts a partition when its estimated occurrences /
+    // distinct k-mers is below this value. Measured at -t 8, k = 31: sorting
+    // wins on Tara (ratio ~1.6, phase 2 184 s against 322 s by hash) and loses
+    // on a gut metagenome (ratio ~3, 75 s against 70 s); 2 keeps a margin.
+    double       sort_max_ratio = 2.0;
 };

@@ -297,7 +297,7 @@ int run(const Config& cfg)
 
         auto do_count_mem = [&](auto canonical_tag) {
             constexpr bool C = decltype(canonical_tag)::value;
-            if (cfg.output_kff) {
+            if (cfg.output_kff && !cfg.count_only) {
                 KffOutput kff_out(cfg.output_file, cfg.k, cfg.canonical);
                 auto r = count_and_write_mem<k, m, C>(cfg, stats.kmers, part_bufs, nullptr, &kff_out);
                 kff_out.close();
@@ -395,7 +395,7 @@ int run(const Config& cfg)
 
     auto do_count = [&](auto canonical_tag) {
         constexpr bool C = decltype(canonical_tag)::value;
-        if (cfg.output_kff) {
+        if (cfg.output_kff && !cfg.count_only) {
             KffOutput kff_out(cfg.output_file, cfg.k, cfg.canonical);
             auto r = count_and_write<k, m, C>(cfg, stats.kmers, nullptr, &kff_out);
             kff_out.close();

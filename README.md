@@ -192,8 +192,8 @@ Instead of listing files directly, you can pass `@list.txt` where `list.txt` is 
 | `-ci` | `<int>` | `1` | Minimum count to report |
 | `-cx` | `<int>` | `max` | Maximum count to report |
 | `-ram` | `<int>` | auto | RAM budget in GB. Phase 1 starts in memory when the estimated superkmer size fits the budget and goes to disk otherwise; if the budget is reached mid-run, the partitions held in memory are spilled to disk and the run finishes on the disk path. Also sizes write buffers. Set lower than physical RAM to leave headroom for other processes, or higher to keep phase 1 in memory |
-| `-p2` | `hash`, `sort` or `auto` | `hash` | How phase 2 counts a partition. `hash`: one hash table per partition. `sort`: append the partition's k-mers to an array, radix sort it (most significant byte first, as KMC 3 does) and collapse runs; output order within a partition is then lexicographic. `auto` (experimental): count the first partition by hash, measure occurrences / distinct k-mers, and sort later partitions when that ratio is below `-p2r`. All three give identical counts. |
-| `-p2r` | `<float>` | `1.6` | Ratio threshold for `-p2 auto`. 1.6 is the memory break-even for k ≤ 32 (16 bytes per occurrence for the sort, about 26 bytes per distinct k-mer for the hash table); the time break-even has not been calibrated yet. |
+| `-p2` | `hash`, `sort` or `auto` | `hash` | How phase 2 counts a partition. `hash`: one hash table per partition. `sort`: append the partition's k-mers to an array, radix sort it (binned by the top bits while reading, then each bin sorted in cache) and collapse runs; output order within a partition is then lexicographic. `auto` (experimental): decide per partition, sorting it when its estimated occurrences / distinct k-mers is below `-p2r` and its sort buffers fit the thread's share of `-ram`, and hashing it otherwise. All three give identical counts. |
+| `-p2r` | `<float>` | `2` | Ratio threshold for `-p2 auto`. Measured at k = 31: sorting wins at a ratio of about 1.6 and loses at about 3. |
 | `-w` | `<dir>` | next to output | Working directory for temporary partition files. |
 | `-kff` | — | off | Write output in [KFF binary format](https://github.com/Kmer-File-Format/kff-reference) instead of TSV. Auto-detected from a `.kff` output extension. |
 | `-b` | — | off | Disable canonical k-mers: count forward and reverse-complement strands independently. By default, a k-mer and its reverse complement are merged into a single count (the canonical, lexicographically smaller form is reported). Use `-b` when strand orientation matters or to match tools that count each strand separately. |
@@ -212,6 +212,16 @@ Instead of listing files directly, you can pass `@list.txt` where `list.txt` is 
 | `-co` | — | off | Count only: skip k-mer serialization while still reporting total and distinct k-mer counts |
 | `-tp` | — | off | Stop after partitioning — Phase 1 only |
 | `-dbg` | — | off | Per-partition table summary + minimizer coverage CSV written to `<work_dir>/debug_min_coverage.csv` |
+
+**Phase-2 profiling.** Set the environment variable `TUNA_P2_PROFILE=1` to print, at the end of the run, where phase 2 spent its time, separately for sorted and hashed partitions. Two lines go to stderr:
+- `p2_profile_sort:` gives the partition count, occurrences, distinct k-mers and the `fill`, `radix`, `collapse` and `write` times;
+- `p2_profile_hash:` gives the same counts and the `fill` and `write` times.
+
+The times are CPU seconds summed over threads, not wall-clock time. Both lines also report the largest partition seen, and the sort line reports the largest sort scratch a thread kept. When the variable is unset, the cost is a few clock reads per partition.
+
+```bash
+TUNA_P2_PROFILE=1 tuna -k 31 -t 8 -p2 auto @genomes.list counts.kff
+```
 
 </details>
 

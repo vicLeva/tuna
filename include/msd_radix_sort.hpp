@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
+#include <vector>
 
 namespace tuna {
 
@@ -44,8 +45,8 @@ static_assert(std::endian::native == std::endian::little,
 namespace msd_detail {
 
 // Below this many keys a bucket is finished by comparison sort.
-inline constexpr std::size_t INSERTION_THRESHOLD = 32;
-inline constexpr std::size_t SMALL_SORT_THRESHOLD = 384;
+inline constexpr std::size_t INSERTION_THRESHOLD = 48;
+inline constexpr std::size_t SMALL_SORT_THRESHOLD = 96;
 
 template <typename Key>
 inline uint8_t digit(const Key& key, int byte) noexcept
@@ -142,6 +143,57 @@ void msd_radix_sort(Key* keys, Key* tmp, std::size_t n,
                   "Key must be a plain array of 64-bit words");
     if (n < 2) return;
     msd_detail::sort_level<Key, W>(keys, tmp, n, top_byte, true);
+}
+
+
+// Sort 64-bit keys whose bits at or above `bits` are all equal (one bin of
+// Sorted_Kmer_Table for k <= 32): one radix pass on the top B bits of the
+// varying range, B sized so that buckets hold a handful of keys (about
+// n / 8 buckets, 2^8 to 2^16), then insertion sort per bucket, or the byte
+// MSD above for a bucket that came out large. On bins of 10^4 to 10^5 keys
+// that fit in L2 this is about twice as fast as the byte MSD alone, whose
+// leaves were comparison sorts of ~100 keys. `hist` is caller-owned scratch.
+inline void sort_u64_low_bits(uint64_t* a, uint64_t* t, std::size_t n, int bits,
+                              std::vector<uint32_t>& hist)
+{
+    using namespace msd_detail;
+    if (n < 2 || bits <= 0) return;
+    if (n <= SMALL_SORT_THRESHOLD || bits <= 8) {
+        msd_detail::sort_level<uint64_t, 1>(a, t, n, (bits - 1) / 8, true);
+        return;
+    }
+    int B = static_cast<int>(std::bit_width(n)) - 3;
+    B = std::clamp(B, 8, std::min(16, bits));
+    const int      sh   = bits - B;
+    const uint32_t R    = uint32_t(1) << B;
+    const uint64_t mask = R - 1;
+    hist.assign(2 * std::size_t(R) + 1, 0);
+    uint32_t* c = hist.data();          // c[0, R]: bucket starts after the prefix sum
+    uint32_t* p = hist.data() + R + 1;  // p[0, R): write cursors
+    for (std::size_t i = 0; i < n; ++i) ++c[((a[i] >> sh) & mask) + 1];
+    for (uint32_t r = 0; r < R; ++r) c[r + 1] += c[r];
+    std::memcpy(p, c, R * sizeof(uint32_t));
+    for (std::size_t i = 0; i < n; ++i) {
+        const uint64_t x = a[i];
+        t[p[(x >> sh) & mask]++] = x;
+    }
+    for (uint32_t r = 0; r < R; ++r) {
+        const std::size_t lo = c[r], m = c[r + 1] - lo;
+        if (m == 0) continue;
+        std::memcpy(a + lo, t + lo, m * sizeof(uint64_t));
+        if (m < 2 || sh == 0) continue;
+        if (m <= INSERTION_THRESHOLD) {
+            uint64_t* d = a + lo;
+            for (std::size_t i = 1; i < m; ++i) {
+                const uint64_t v = d[i];
+                std::size_t j = i;
+                while (j > 0 && d[j - 1] > v) { d[j] = d[j - 1]; --j; }
+                d[j] = v;
+            }
+        } else {
+            msd_detail::sort_level<uint64_t, 1>(a + lo, t + lo, m, (sh - 1) / 8, true);
+        }
+    }
 }
 
 } // namespace tuna

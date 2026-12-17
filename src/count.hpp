@@ -45,6 +45,7 @@
 #include <cstring>
 #include <string_view>
 #include <filesystem>
+#include <unistd.h>
 
 #include <ankerl/unordered_dense.h>
 #include "xxHash/xxhash.h"
@@ -101,39 +102,54 @@ inline size_t partition_init_size(uint64_t cal, uint64_t total_kmers, size_t n_p
 // Decides, partition by partition, whether to count with the hash table or by
 // sorting (Config::phase2_mode). Shared by both harnesses so they cannot drift.
 //
-// Auto measures the ratio occurrences / distinct k-mers on the first
-// partition that finishes by hash, then sorts every partition started after
-// that when the ratio is below cfg.sort_max_ratio. Partitions that start
-// before the measurement lands use the hash table.
+// Auto decides for each partition on its own. The number of distinct k-mers
+// varies little from one partition to the next (minimizers spread distinct
+// content evenly), while the number of occurrences does: a few partitions
+// gather repeats and are many times larger and more redundant than the rest.
+// So the policy estimates a partition's ratio occurrences / distinct k-mers as
+//
+//     estimated occurrences (its share of the partition bytes x total k-mers)
+//     / mean distinct k-mers per partition counted so far,
+//
+// and sorts it when that is below cfg.sort_max_ratio and its sort buffers
+// (32 bytes per occurrence for k <= 32) fit this thread's share of the RAM
+// budget. Partitions that start before any partition has finished use the
+// hash table.
 
 class Phase2Policy
 {
 public:
-    Phase2Policy(Phase2Mode mode, double max_ratio) noexcept
-        : mode_(mode), max_ratio_(max_ratio) {}
+    Phase2Policy(Phase2Mode mode, double max_ratio, uint64_t total_kmers,
+                 uint64_t total_bytes, uint64_t max_sort_occ) noexcept
+        : mode_(mode), max_ratio_(max_ratio), total_kmers_(total_kmers),
+          total_bytes_(total_bytes), max_sort_occ_(max_sort_occ) {}
 
-    bool use_sort() const noexcept
+    // `bytes` is the size of the partition's super-k-mer data.
+    bool use_sort(uint64_t bytes) noexcept
     {
         switch (mode_) {
             case Phase2Mode::Hash: return false;
             case Phase2Mode::Sort: return true;
             case Phase2Mode::Auto: break;
         }
-        const uint64_t unique = cal_unique_.load(std::memory_order_acquire);
-        if (unique == 0) return false;
-        const uint64_t occ = cal_occ_.load(std::memory_order_relaxed);
-        return static_cast<double>(occ) < max_ratio_ * static_cast<double>(unique);
+        const uint64_t n = n_done_.load(std::memory_order_acquire);
+        if (n == 0 || total_bytes_ == 0) { n_nocal_.fetch_add(1, std::memory_order_relaxed); return false; }
+        const double mean_unique =
+            static_cast<double>(sum_unique_.load(std::memory_order_relaxed)) / static_cast<double>(n);
+        const double est_occ =
+            static_cast<double>(total_kmers_) * static_cast<double>(bytes) / static_cast<double>(total_bytes_);
+        if (est_occ > static_cast<double>(max_sort_occ_)) { n_big_.fetch_add(1, std::memory_order_relaxed); return false; }
+        if (!(est_occ < max_ratio_ * mean_unique))         { n_red_.fetch_add(1, std::memory_order_relaxed); return false; }
+        return true;
     }
 
-    // Called after a partition counted by hash. Only the first call counts.
-    void record_hash_partition(uint64_t occurrences, uint64_t unique) noexcept
+    // Called after every counted partition, whichever table it used.
+    void record_partition(uint64_t occurrences, uint64_t unique) noexcept
     {
         if (mode_ != Phase2Mode::Auto || unique == 0) return;
-        bool expected = false;
-        if (!claimed_.compare_exchange_strong(expected, true, std::memory_order_relaxed))
-            return;
-        cal_occ_.store(occurrences, std::memory_order_relaxed);
-        cal_unique_.store(unique, std::memory_order_release);
+        sum_occ_.fetch_add(occurrences, std::memory_order_relaxed);
+        sum_unique_.fetch_add(unique, std::memory_order_relaxed);
+        n_done_.fetch_add(1, std::memory_order_release);
     }
 
     void count(bool sorted) noexcept
@@ -155,31 +171,21 @@ public:
            << "p2_hash_partitions: " << n_hash << "\n"
            << "p2_sort_partitions: " << n_sort << "\n";
         if (mode_ == Phase2Mode::Auto) {
-            const uint64_t unique = cal_unique_.load(std::memory_order_acquire);
-            const uint64_t occ    = cal_occ_.load(std::memory_order_relaxed);
-            os << "p2_threshold: " << max_ratio_ << "\n";
-            if (unique == 0) {
-                os << "p2_choice: hash\n"
-                   << "p2_reason: not calibrated, no partition with k-mers was"
-                      " counted by hash, so every partition used the hash table\n";
-            } else {
-                const double ratio = static_cast<double>(occ) / static_cast<double>(unique);
-                const bool   sort  = static_cast<double>(occ) < max_ratio_ * static_cast<double>(unique);
-                os << "p2_calibration_occurrences: " << occ << "\n"
-                   << "p2_calibration_distinct: " << unique << "\n"
-                   << "p2_calibration_ratio: " << std::fixed << std::setprecision(3) << ratio << "\n"
-                   << "p2_choice: " << (sort ? "sort" : "hash") << "\n"
-                   << "p2_reason: first partition counted by hash has "
-                   << ratio << " occurrences per distinct k-mer, "
-                   << (sort ? "below" : "at or above") << " the threshold "
-                   << std::defaultfloat << std::setprecision(6) << max_ratio_ << " (-p2r), so "
-                   << (sort ? "partitions started after it were sorted"
-                            : "every partition used the hash table");
-                if (sort)
-                    os << "; the " << n_hash << " partition(s) started before"
-                          " the measurement were counted by hash";
-                os << "\n";
-            }
+            const uint64_t n = n_done_.load();
+            os << "p2_threshold: " << max_ratio_ << "\n"
+               << "p2_max_sort_occurrences: " << max_sort_occ_ << "\n"
+               << "p2_hash_uncalibrated: " << n_nocal_.load() << "\n"
+               << "p2_hash_too_big: " << n_big_.load() << "\n"
+               << "p2_hash_redundant: " << n_red_.load() << "\n";
+            if (n > 0)
+                os << "p2_mean_ratio: " << std::fixed << std::setprecision(3)
+                   << static_cast<double>(sum_occ_.load()) / static_cast<double>(sum_unique_.load())
+                   << std::defaultfloat << "\n";
+            os << "p2_choice: per partition\n"
+               << "p2_reason: a partition is sorted when its estimated occurrences per"
+                  " distinct k-mer are below the threshold (-p2r) and its sort buffers fit"
+                  " the thread's RAM share; otherwise, or before any partition finished,"
+                  " it is counted by hash\n";
         }
         std::cerr << os.str();
     }
@@ -187,12 +193,34 @@ public:
 private:
     Phase2Mode            mode_;
     double                max_ratio_;
-    std::atomic<bool>     claimed_{false};
-    std::atomic<uint64_t> cal_occ_{0};
-    std::atomic<uint64_t> cal_unique_{0};
+    uint64_t              total_kmers_;
+    uint64_t              total_bytes_;
+    uint64_t              max_sort_occ_;
+    std::atomic<uint64_t> n_done_{0};
+    std::atomic<uint64_t> sum_occ_{0};
+    std::atomic<uint64_t> sum_unique_{0};
     std::atomic<uint64_t> n_hash_{0};
     std::atomic<uint64_t> n_sort_{0};
+    std::atomic<uint64_t> n_nocal_{0};
+    std::atomic<uint64_t> n_big_{0};
+    std::atomic<uint64_t> n_red_{0};
 };
+
+// Largest partition, in k-mer occurrences, that auto may sort: its two sort
+// arrays (2 x sizeof(Kmer<k>) per occurrence) must fit half of one thread's
+// share of the RAM budget (-ram, or the physical memory when unset).
+template <uint16_t k>
+inline uint64_t max_sort_occurrences(const Config& cfg, size_t n_threads) noexcept
+{
+    uint64_t ram = cfg.ram_budget_bytes;
+    if (ram == 0) {
+        const long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGESIZE);
+        ram = (pages > 0 && psz > 0) ? static_cast<uint64_t>(pages) * static_cast<uint64_t>(psz)
+                                     : (uint64_t(8) << 30);
+    }
+    const uint64_t per_thread = ram / 2 / std::max<size_t>(1, n_threads);
+    return per_thread / (2 * sizeof(kache_hash::Kmer<k>));
+}
 
 // Expected number of k-mer occurrences in one partition, used only to size
 // the sort buffer the first time a worker uses it.
@@ -232,6 +260,35 @@ struct PartitionDebugInfo {
 // while the current one is still available to hide the bucket lookup latency.
 //
 // Returns the total number of k-mer insertions (with multiplicity).
+
+// Sort-path counting brick: the sorted table needs only each k-mer (or its
+// canonical form), not the rolling hash and minimizer hash that the generic
+// brick maintains for the hash table, so this one rolls a Directed_Vertex and
+// nothing else. No coverage histogram (-dbg) is collected on this path.
+template <uint16_t k, uint16_t m, bool canonical_, typename Reader, typename Table>
+uint64_t count_partition_sorted(Reader& reader, Table& table)
+{
+    uint64_t inserted = 0;
+    kache_hash::Directed_Vertex<k> v;
+    while (reader.next()) {
+        const size_t len = reader.size();
+        if (len < k) continue;
+        const uint8_t* packed = reader.packed_data();
+        v.from_packed_2bit_msb(packed);
+        table.append(canonical_ ? v.canonical() : v.kmer());
+        const uint8_t* byte_ptr = packed + (k >> 2);
+        int shift = static_cast<int>(6u - 2u * (k & 3u));
+        for (size_t i = k; i < len; ++i) {
+            const auto b = static_cast<kache_hash::DNA::Base>((*byte_ptr >> shift) & 3u);
+            shift -= 2;
+            if (shift < 0) { shift = 6; ++byte_ptr; }
+            v.roll_forward(b);
+            table.append(canonical_ ? v.canonical() : v.kmer());
+        }
+        inserted += len - k + 1;
+    }
+    return inserted;
+}
 
 template <uint16_t k, uint16_t m, bool canonical_ = true, typename Reader = SuperkmerReader<k, m>,
           typename Table = phase2_table_t<k, false, uint32_t, m, canonical_>>
@@ -1142,7 +1199,16 @@ std::pair<uint64_t, uint64_t> count_and_write(
     if (cfg.debug_stats) part_infos.resize(n_parts);
     std::atomic<uint64_t> calibrated_unique{0};
     SuperkmerDedupStats dedup_stats;
-    Phase2Policy policy(cfg.phase2_mode, cfg.sort_max_ratio);
+    // Auto weighs each partition by its file size: sum them once up front.
+    uint64_t total_bytes = 0;
+    if (cfg.phase2_mode == Phase2Mode::Auto)
+        for (size_t p = 0; p < n_parts; ++p) {
+            std::error_code ec;
+            const auto sz = std::filesystem::file_size(partition_path(cfg.work_dir, p), ec);
+            if (!ec) total_bytes += sz;
+        }
+    Phase2Policy policy(cfg.phase2_mode, cfg.sort_max_ratio, total_kmers, total_bytes,
+                        max_sort_occurrences<k>(cfg, n_threads));
     const size_t expected_occ = partition_expected_occurrences(total_kmers, n_parts);
 
     auto worker = [&](size_t /*tid*/) {
@@ -1218,24 +1284,36 @@ std::pair<uint64_t, uint64_t> count_and_write(
                     }
                 };
 
-                const bool sorted = policy.use_sort();
+                uint64_t part_bytes = 0;
+                if (cfg.phase2_mode == Phase2Mode::Auto) {
+                    std::error_code ec;
+                    const auto sz = std::filesystem::file_size(path, ec);
+                    if (!ec) part_bytes = sz;
+                }
+                const bool sorted = policy.use_sort(part_bytes);
                 policy.count(sorted);
+                auto& prof_ = tuna::p2_profile();
                 if (sorted) {
+                    const uint64_t pt0_ = prof_.on ? tuna::P2Profile::now() : 0;
                     using sorted_t = tuna::Sorted_Kmer_Table<k, false, uint32_t, m, canonical_>;
                     sorted_t table(sort_scratch, expected_occ);
-                    typename sorted_t::Token stoken;
                     uint64_t ins;
                     {
                         SuperkmerReader<k, m> reader(path);
                         if (!reader.ok())
                             throw std::runtime_error(
                                 "tuna: cannot open partition file for reading: " + path);
-                        ins = count_partition<k, m, canonical_>(reader, table, stoken, dbg);
+                        ins = count_partition_sorted<k, m, canonical_>(reader, table);
                     }
+                    if (prof_.on) prof_.sort_fill.fetch_add(tuna::P2Profile::now() - pt0_, std::memory_order_relaxed);
                     table.finalize();
+                    policy.record_partition(ins, static_cast<uint64_t>(table.size()));
                     if (dbg) dbg->init_sz = expected_occ;
+                    const uint64_t pt2_ = prof_.on ? tuna::P2Profile::now() : 0;
                     finish(table, ins);
+                    if (prof_.on) { prof_.sort_write.fetch_add(tuna::P2Profile::now() - pt2_, std::memory_order_relaxed); prof_.sort_parts.fetch_add(1, std::memory_order_relaxed); }
                 } else {
+                    const uint64_t pt0_ = prof_.on ? tuna::P2Profile::now() : 0;
                     table_t table(init_sz, 1);
                     uint64_t ins;
                     {
@@ -1251,9 +1329,12 @@ std::pair<uint64_t, uint64_t> count_and_write(
                                     table, token, dbg,
                                     cfg.debug_stats ? &dedup_stats : nullptr);
                     }
-                    policy.record_hash_partition(ins, static_cast<uint64_t>(table.size()));
+                    policy.record_partition(ins, static_cast<uint64_t>(table.size()));
                     if (dbg) dbg->init_sz = init_sz;
+                    const uint64_t pt1_ = prof_.on ? tuna::P2Profile::now() : 0;
+                    if (prof_.on) { prof_.hash_fill.fetch_add(pt1_ - pt0_, std::memory_order_relaxed); prof_.hash_occ.fetch_add(ins, std::memory_order_relaxed); prof_.hash_uniq.fetch_add(table.size(), std::memory_order_relaxed); tuna::P2Profile::max_into(prof_.hash_max_occ, ins); tuna::P2Profile::max_into(prof_.hash_max_uniq, table.size()); }
                     finish(table, ins);
+                    if (prof_.on) { prof_.hash_write.fetch_add(tuna::P2Profile::now() - pt1_, std::memory_order_relaxed); prof_.hash_parts.fetch_add(1, std::memory_order_relaxed); }
                 }
             }
             kff_writer.flush();
@@ -1357,7 +1438,10 @@ std::pair<uint64_t, uint64_t> count_and_write_mem(
     if (cfg.debug_stats) part_infos.resize(n_parts);
     std::atomic<uint64_t> calibrated_unique{0};
     SuperkmerDedupStats dedup_stats;
-    Phase2Policy policy(cfg.phase2_mode, cfg.sort_max_ratio);
+    uint64_t total_bytes = 0;
+    for (const auto& b : part_bufs) total_bytes += b.size();
+    Phase2Policy policy(cfg.phase2_mode, cfg.sort_max_ratio, total_kmers, total_bytes,
+                        max_sort_occurrences<k>(cfg, n_threads));
     const size_t expected_occ = partition_expected_occurrences(total_kmers, n_parts);
 
     auto worker = [&](size_t /*tid*/) {
@@ -1416,22 +1500,27 @@ std::pair<uint64_t, uint64_t> count_and_write_mem(
                 total_written.fetch_add(wrt, std::memory_order_relaxed);
             };
 
-            const bool sorted = policy.use_sort();
+            const bool sorted = policy.use_sort(part_bufs[p].size());
             policy.count(sorted);
+            auto& prof_ = tuna::p2_profile();
             if (sorted) {
+                const uint64_t pt0_ = prof_.on ? tuna::P2Profile::now() : 0;
                 using sorted_t = tuna::Sorted_Kmer_Table<k, false, uint32_t, m, canonical_>;
                 sorted_t table(sort_scratch, expected_occ);
-                typename sorted_t::Token stoken;
                 uint64_t ins;
                 {
                     MemoryReader<k, m> reader(part_bufs[p]);
-                    ins = count_partition<k, m, canonical_, MemoryReader<k, m>>(
-                        reader, table, stoken, dbg);
+                    ins = count_partition_sorted<k, m, canonical_>(reader, table);
                 }
+                if (prof_.on) prof_.sort_fill.fetch_add(tuna::P2Profile::now() - pt0_, std::memory_order_relaxed);
                 table.finalize();
+                policy.record_partition(ins, static_cast<uint64_t>(table.size()));
                 if (dbg) dbg->init_sz = expected_occ;
+                const uint64_t pt2_ = prof_.on ? tuna::P2Profile::now() : 0;
                 finish(table, ins);
+                if (prof_.on) { prof_.sort_write.fetch_add(tuna::P2Profile::now() - pt2_, std::memory_order_relaxed); prof_.sort_parts.fetch_add(1, std::memory_order_relaxed); }
             } else {
+                const uint64_t pt0_ = prof_.on ? tuna::P2Profile::now() : 0;
                 table_t table(init_sz, 1);
                 uint64_t ins;
                 {
@@ -1444,9 +1533,12 @@ std::pair<uint64_t, uint64_t> count_and_write_mem(
                             table, token, dbg,
                             cfg.debug_stats ? &dedup_stats : nullptr);
                 }
-                policy.record_hash_partition(ins, static_cast<uint64_t>(table.size()));
+                policy.record_partition(ins, static_cast<uint64_t>(table.size()));
                 if (dbg) dbg->init_sz = init_sz;
+                const uint64_t pt1_ = prof_.on ? tuna::P2Profile::now() : 0;
+                if (prof_.on) { prof_.hash_fill.fetch_add(pt1_ - pt0_, std::memory_order_relaxed); prof_.hash_occ.fetch_add(ins, std::memory_order_relaxed); prof_.hash_uniq.fetch_add(table.size(), std::memory_order_relaxed); tuna::P2Profile::max_into(prof_.hash_max_occ, ins); tuna::P2Profile::max_into(prof_.hash_max_uniq, table.size()); }
                 finish(table, ins);
+                if (prof_.on) { prof_.hash_write.fetch_add(tuna::P2Profile::now() - pt1_, std::memory_order_relaxed); prof_.hash_parts.fetch_add(1, std::memory_order_relaxed); }
             }
         }
         kff_writer.flush();
