@@ -63,20 +63,48 @@ jobs:
         run: cmake --build build --target tuna -j$(nproc)
 
       - name: Gzipped FASTQ gives the same counts as plain FASTQ
+        run: bash scripts/ci_gz_test.sh ./build/tuna isa-l
+
+  # ARM and macOS: ISA-L (built from source on Linux AArch64, from Homebrew
+  # on macOS), the gz test, and every phase-2 mode on the default build.
+  other-platforms:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AArch64 (ISA-L built from source)
+            os: ubuntu-24.04-arm
+          - name: macOS Apple Silicon (ISA-L from Homebrew)
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
         run: |
-          ./build/tuna --version 2>&1 | grep -q "isa-l" || { echo "not built with ISA-L"; exit 1; }
-          # Two gzipped FASTQ files (one of them multi-member), so phase 1 runs
-          # the gzip reader threads (-t 4, -gt 2).
-          awk 'BEGIN { srand(7); for (r = 0; r < 4000; r++) { s = ""; for (i = 0; i < 150; i++) s = s substr("ACGT", int(rand() * 4) + 1, 1); print "@r" r; print s; print "+"; q = ""; for (i = 0; i < 150; i++) q = q "I"; print q } }' > /tmp/a.fq
-          head -8000 /tmp/a.fq > /tmp/b1.fq; tail -n +8001 /tmp/a.fq > /tmp/b2.fq
-          gzip -c /tmp/b1.fq > /tmp/r1.fq.gz
-          { gzip -c /tmp/b1.fq; gzip -c /tmp/b2.fq; } > /tmp/r2.fq.gz
-          cat /tmp/b1.fq /tmp/b2.fq > /tmp/plain.fq
-          ./build/tuna -k 31 -t 4 -gt 2 /tmp/r1.fq.gz /tmp/r2.fq.gz /tmp/gz.tsv
-          ./build/tuna -k 31 -t 1 /tmp/b1.fq /tmp/plain.fq /tmp/plain.tsv
-          sort /tmp/gz.tsv > /tmp/gz.sorted; sort /tmp/plain.tsv > /tmp/plain.sorted
-          cmp /tmp/gz.sorted /tmp/plain.sorted
-          echo "ISA-L test passed ($(wc -l < /tmp/gz.tsv) k-mers)"
+          brew install isa-l llvm
+          echo "CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
+          echo "CXX=$(brew --prefix llvm)/bin/clang++" >> "$GITHUB_ENV"
+          echo "ISAL_ROOT=$(brew --prefix isa-l)" >> "$GITHUB_ENV"
+
+      # Default build (odd k in [11, 63] plus 127), as test_phase2_modes.sh needs.
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DTUNA_USE_ISAL=ON -DTUNA_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+
+      - name: Gzipped FASTQ gives the same counts as plain FASTQ
+        run: bash scripts/ci_gz_test.sh ./build/tuna isa-l
+
+      - name: Radix sort unit tests
+        run: ./build/test_msd_radix_sort
+
+      - name: hash, sort and auto give identical counts
+        run: cd scripts && TUNA=../build/tuna bash test_phase2_modes.sh
 
   conda-build:
     name: Linux (conda build flags)
