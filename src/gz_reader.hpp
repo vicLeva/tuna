@@ -33,6 +33,7 @@
 class GzReader {
     gzFile      gz_ = nullptr;
     std::string err_;
+    std::string path_;
 
 public:
     static constexpr const char* backend = "zlib";
@@ -44,6 +45,7 @@ public:
 
     bool open(const std::string& path, size_t buffer = 1u << 20)
     {
+        path_ = path;
         gz_ = gzopen(path.c_str(), "rb");
         if (!gz_) { err_ = "Cannot open: " + path; return false; }
         gzbuffer(gz_, static_cast<unsigned>(buffer));
@@ -57,6 +59,15 @@ public:
             int errnum = 0;
             const char* msg = gzerror(gz_, &errnum);
             err_ = msg ? msg : "gzip decompression failed";
+        } else if (n == 0) {
+            // gzread treats a premature end of file as a soft error: it returns
+            // the bytes it decoded, then 0, with Z_BUF_ERROR left in gzerror.
+            int errnum = Z_OK;
+            gzerror(gz_, &errnum);
+            if (errnum == Z_BUF_ERROR) {
+                err_ = "Truncated gzip file: " + path_;
+                return -1;
+            }
         }
         return n;
     }

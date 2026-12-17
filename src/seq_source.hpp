@@ -86,7 +86,11 @@ class GzInput {
         }
         while (buf_fill_ < buf_.size() && !eof_) {
             const long n = gz_->read(buf_.data() + buf_fill_, buf_.size() - buf_fill_);
-            if (n <= 0) { eof_ = true; break; }
+            if (n < 0) {
+                eof_ = true;
+                throw std::runtime_error(gz_->error().empty() ? "gzip decompression failed" : gz_->error());
+            }
+            if (n == 0) { eof_ = true; break; }
             buf_fill_ += static_cast<size_t>(n);
         }
     }
@@ -114,7 +118,8 @@ public:
         std::memcpy(block_, o.block_, 64);
     }
 
-    helicase::Block next() noexcept {
+    // Throws std::runtime_error on a decompression error (corrupt or truncated file).
+    helicase::Block next() {
         size_t avail = buf_start_ + buf_fill_ - pos_;
         if (avail == 0) {
             if (eof_) return {};
