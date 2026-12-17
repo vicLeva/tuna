@@ -95,7 +95,15 @@ jobs:
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DTUNA_USE_ISAL=ON -DTUNA_BUILD_TESTS=ON
 
       - name: Build
-        run: cmake --build build -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+        run: |
+          set -o pipefail
+          cmake --build build -j$(nproc 2>/dev/null || sysctl -n hw.ncpu) 2>&1 | tee build.log
+
+      # Job logs need a GitHub login; annotations do not.
+      - name: Copy compiler errors to annotations
+        if: failure()
+        run: |
+          grep -m 20 -E "error[: ]" build.log | sed 's/^/::error::/' || true
 
       - name: Gzipped FASTQ gives the same counts as plain FASTQ
         run: bash scripts/ci_gz_test.sh ./build/tuna isa-l

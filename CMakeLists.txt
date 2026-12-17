@@ -39,6 +39,13 @@ if(EXISTS ${kff_src_SOURCE_DIR}/kff_io.hpp.in)
 endif()
 add_library(kff_io STATIC ${kff_src_SOURCE_DIR}/kff_io.cpp)
 target_compile_options(kff_io PRIVATE -w)
+# kff_io.cpp uses `uint`, a <sys/types.h> typedef that glibc always provides
+# but macOS only under _DARWIN_C_SOURCE, and Homebrew's libc++ does not pull
+# that header in: clang then stops on "unknown type name 'uint'".
+if(APPLE)
+    target_compile_definitions(kff_io PRIVATE _DARWIN_C_SOURCE)
+    target_compile_options(kff_io PRIVATE -include sys/types.h)
+endif()
 target_include_directories(kff_io SYSTEM PUBLIC
     ${kff_src_SOURCE_DIR}
     ${CMAKE_BINARY_DIR}
