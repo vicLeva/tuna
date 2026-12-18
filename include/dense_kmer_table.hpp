@@ -76,6 +76,18 @@ public:
     // table here, so the value is only a label for an always-empty report.
     static constexpr std::size_t OV_HIST_BITS_PUBLIC = 8;
 
+    // count.hpp feeds this table from a bare Directed_Vertex (see
+    // add_packed_superkmer) rather than a Kmer_Window: no rolling hash or
+    // minimizer per k-mer, which the table never looks at.
+    static constexpr bool takes_kmers = true;
+
+    // Adds delta to kmer's count, inserting it at delta if absent.
+    void add(const key_t& kmer, uint32_t delta)
+    {
+        const auto [it, inserted] = map_.try_emplace(kmer, static_cast<val_t>(delta));
+        if (!inserted) it->second += delta;
+    }
+
 private:
     map_t map_;
     std::size_t init_cap_ = 0;   // bucket_count right after reserve(), see below

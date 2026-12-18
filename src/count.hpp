@@ -253,6 +253,36 @@ struct PartitionDebugInfo {
 };
 
 
+// Tables that take whole k-mers through add(kmer, delta) (Dense_Kmer_Hash_Table).
+template <typename Table, typename = void>
+struct takes_kmers : std::false_type {};
+template <typename Table>
+struct takes_kmers<Table, std::void_t<decltype(Table::takes_kmers)>>
+    : std::bool_constant<Table::takes_kmers> {};
+
+// Adds every k-mer of one packed superkmer to a takes_kmers table, each with
+// count `multiplicity`. Rolls a Directed_Vertex only, like the sort path: the
+// rolling hash and minimizer a Kmer_Window keeps are not needed to count.
+template <uint16_t k, bool canonical_, typename Table>
+inline uint64_t add_packed_superkmer(const uint8_t* packed, size_t len,
+                                     uint32_t multiplicity, Table& table)
+{
+    if (len < k || multiplicity == 0) return 0;
+    kache_hash::Directed_Vertex<k> v;
+    v.from_packed_2bit_msb(packed);
+    table.add(canonical_ ? v.canonical() : v.kmer(), multiplicity);
+    const uint8_t* byte_ptr = packed + (k >> 2);
+    int shift = static_cast<int>(6u - 2u * (k & 3u));
+    for (size_t i = k; i < len; ++i) {
+        const auto b = static_cast<kache_hash::DNA::Base>((*byte_ptr >> shift) & 3u);
+        shift -= 2;
+        if (shift < 0) { shift = 6; ++byte_ptr; }
+        v.roll_forward(b);
+        table.add(canonical_ ? v.canonical() : v.kmer(), multiplicity);
+    }
+    return static_cast<uint64_t>(multiplicity) * (len - k + 1);
+}
+
 // ─── Counting brick ───────────────────────────────────────────────────────────
 //
 // Drains a superkmer reader into the caller-provided hash table (mt_=false).
@@ -303,6 +333,15 @@ uint64_t count_partition(
 
     auto inc = [](uint32_t v) { return v + 1; };
     uint64_t inserted = 0;
+
+    if constexpr (takes_kmers<Table>::value) {
+        if (!dbg) {   // -dbg's per-minimizer histogram needs the window below
+            while (reader.next())
+                inserted += add_packed_superkmer<k, canonical_>(
+                    reader.packed_data(), reader.size(), 1u, table);
+            return inserted;
+        }
+    }
 
     // Per-minimizer k-mer count (only allocated when debug is requested).
     std::unordered_map<uint64_t, uint32_t> min_kmer_count;
@@ -559,6 +598,17 @@ uint64_t count_partition_aggregated(
 
     auto it = multiplicities.begin();
     const auto end = multiplicities.end();
+    // Fast path; when taken it consumes every record and the window loop
+    // below does nothing.
+    using table_type = std::remove_reference_t<decltype(table)>;
+    if constexpr (takes_kmers<table_type>::value) {
+        for (; it != end; ++it) {
+            const uint8_t* packed = nullptr;
+            size_t len = 0;
+            decode_record(it->first, packed, len);
+            total_inserted += add_packed_superkmer<k, canonical_>(packed, len, it->second, table);
+        }
+    }
     std::array<kache_hash::Kmer_Window<k, m>, 2> windows;
     auto* win = &windows[0];
     auto* next_win = &windows[1];
