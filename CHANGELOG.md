@@ -26,6 +26,7 @@
 
 ### Performance
 - KFF output is written by a dedicated thread instead of under a global lock.
+- **Faster hash phase 2.** Superkmers are counted into the hash table by rolling only the k-mer, as the sort path does, instead of also updating a rolling hash and the minimizer at every base. On 4 Gallus files at k = 31 with 8 threads, the table fill takes 26 % less CPU time and phase 2 goes from 20.9 to 16.8 s, at the same peak memory. Read sets and genome collections that go mostly through the hash table (Gallus, Human3, gut) gain the most. The whole-run timings below were measured before this change.
 - At k = 31, 8 threads, `-ram 8`, whole runs against 1.5.2 (seconds):
 
   | dataset | 1.5.2 | 1.6.0 |
