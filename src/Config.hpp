@@ -82,6 +82,10 @@ struct Config {
     // Phase2Mode::Auto sorts a partition when its estimated occurrences /
     // distinct k-mers is below this value. Measured at -t 8, k = 31: sorting
     // wins on Tara (ratio ~1.6, phase 2 184 s against 322 s by hash) and loses
-    // on a gut metagenome (ratio ~3, 75 s against 70 s); 2 keeps a margin.
-    double       sort_max_ratio = 2.0;
+    // on a gut metagenome (ratio ~3, 75 s against 70 s). Per partition, 2.5
+    // beats 2 on the Tara collection (phase 2 183 s against 199 s at k = 27,
+    // 167 s against 171 s at k = 31: Tara's partitions with ratios between 2
+    // and 2.5 sort faster), and changes nothing on gut, whose partitions all
+    // have ratios above 2.7.
+    double       sort_max_ratio = 2.5;
 };

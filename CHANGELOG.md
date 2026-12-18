@@ -13,7 +13,7 @@
   - For k ≤ 32, each bin gets one adaptive radix pass followed by an insertion sort per bucket.
   - A dedicated fill loop reads the partition without the rolling hash or minimizer.
 - **`-p2 auto`** chooses hash or sort for each partition:
-  - sort when its estimated occurrences/distinct k-mers ratio is below `-p2r` (default 2) and its sort buffers fit the thread's share of RAM;
+  - sort when its estimated occurrences/distinct k-mers ratio is below `-p2r` (default 2.5) and its sort buffers fit the thread's share of RAM;
   - hash otherwise.
   
   The choice and its reasons are written next to the run statistics, even with `-hp`.

@@ -45,7 +45,7 @@ void print_usage(const char* prog)
         "              auto: per partition: sort when its estimated\n"
         "              occurrences/distinct k-mers is below -p2r and its sort\n"
         "              buffers fit the thread's RAM share, else hash\n"
-        "  -p2r <float> ratio threshold for -p2 auto        [default: 2]\n"
+        "  -p2r <float> ratio threshold for -p2 auto        [default: 2.5]\n"
         "  -w  <dir>   working directory for temp files\n"
         "              [default: tuna_tmp/ next to output file]\n"
         "\n"
