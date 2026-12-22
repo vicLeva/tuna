@@ -140,15 +140,12 @@ MFLAG=()
 #               for a dedicated pass when you want RAM and disk side by side.
 : "${MEASURE_DISK:=}"
 : "${DU_INTERVAL:=5}"
-# FastK gets a shorter leash than the others. It has never completed a gallus
-# run, so at the 6 h limit the suite spent about 30 h waiting on runs that
-# were always going to be killed.
-#
-# 2 h is safe for binary output: the longest FastK bin run that ever finished
-# took 5515 s (human3, k=27, 8 GB), so there is 1.3x of headroom. It is NOT
-# safe with ascii: that path peaked at 7184 s on the same input and would be
-# killed here. Raise this if you re-enable ONLY_MODES=ascii.
-: "${FASTK_TIMEOUT_S:=7200}"
+# FastK gets the same 6 h limit as every other tool, so that a FastK timeout
+# in the paper means the same thing as anyone else's. It is a separate
+# variable only so that a quick pass can cut it short. Expect the gallus runs
+# to use all of it: FastK has never finished gallus within 6 h (one run with
+# the same options took almost 20 h).
+: "${FASTK_TIMEOUT_S:=$TIMEOUT_S}"
 
 WORK="$ROOT/work"; AUX="$ROOT/aux"; LINKS="$ROOT/fastk_links"
 

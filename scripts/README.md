@@ -266,7 +266,7 @@ Results land in `$ROOT`, one CSV per experiment.
 | `TUNA_RAM_GB` | tuna's own `-ram` when it must differ from `RAM_GB` (default `RAM_GB`) |
 | `TUNA_ARGS` | extra tuna options appended to every tuna run, e.g. `-p2 hash -gt 0` |
 | `MKC`, `MKC_M` | mkc binary, and its `-M` workspace in MiB (default: mkc's own) |
-| `TIMEOUT_S`, `FASTK_TIMEOUT_S` | per-run limits, 6 h and 2 h |
+| `TIMEOUT_S`, `FASTK_TIMEOUT_S` | per-run limit, 6 h; FastK's defaults to `TIMEOUT_S` |
 | `ONLY_TOOLS` | subset of `tuna kmc fastk mkc` |
 | `ONLY_MODES` | subset of `bin ascii` |
 | `ONLY_DATASETS` | subset of one experiment's datasets |
