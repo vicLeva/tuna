@@ -9,10 +9,10 @@
 # Two output modes per tool, so the cost of writing ASCII can be isolated:
 #
 #   bin    the tool's own binary output   (tuna KFF, KMC .kmc_pre/.kmc_suf,
-#                                          FastK .ktab)
+#                                          FastK .ktab, mkc index)
 #   ascii  a plain-text k-mer/count table (TSV)
 #
-# The three tools reach ASCII differently, and that shapes how they are timed:
+# The tools reach ASCII differently, and that shapes how they are timed:
 #
 #   tuna   writes ASCII directly, in a single pass. It therefore needs TWO
 #          separate runs - one producing KFF, one producing TSV - and the
@@ -22,8 +22,11 @@
 #   FastK  writes a .ktab table, then Tabex converts it. Same shape as KMC:
 #          ascii_wall = fastk_wall + tabex_wall.
 #
-# So for KMC and FastK the `dump_s` column holds the conversion step on its
-# own; for tuna it is empty and the equivalent quantity is ascii - bin.
+#   mkc    writes its queryable index, then `mkc dump` converts it. Same
+#          shape as KMC: ascii_wall = build_wall + dump_wall.
+#
+# So for KMC, FastK and mkc the `dump_s` column holds the conversion step on
+# its own; for tuna it is empty and the equivalent quantity is ascii - bin.
 #
 # ---------------------------------------------------------------------------
 # CSV schema (one file per experiment)
@@ -38,7 +41,8 @@
 #          elsewhere.
 #   phase1_s / phase2_s
 #          tuna: its own phase1/phase2. KMC: 1st/2nd stage. FastK: empty,
-#          it reports no equivalent breakdown.
+#          it reports no equivalent breakdown. mkc: its own count= and
+#          assemble= times, which are not phases 1 and 2 in tuna's sense.
 #   status ok | fail | timeout. Rows are always written, including failures:
 #          "FastK cannot do this" is a result and must survive into the CSV.
 #
@@ -65,6 +69,8 @@ export LC_ALL=C LANG=C
 : "${KMC_DUMP:=}"            # required
 : "${FASTK:=}"               # required only by experiments that use FastK
 : "${TABEX:=}"
+: "${MKC:=}"                 # required only by experiments that use mkc
+: "${MKC_M:=}"               # mkc workspace -M in MiB; empty = mkc's default (6400)
 : "${KMC_TOOLS:=}"           # optional: enables per-input k-mer statistics
 
 # Where results go, and where the input collections live. Both default to a
@@ -79,6 +85,16 @@ export LC_ALL=C LANG=C
 : "${K:=31}"
 : "${THREADS:=8}"
 : "${RAM_GB:=256}"
+# TUNA_RAM_GB  tuna's own -ram, when it must differ from the budget given to
+#              the competitors. The paper's Fig. 4 and 5 run tuna under 8 GB
+#              against KMC and FastK under 256 GB. Defaults to RAM_GB.
+: "${TUNA_RAM_GB:=$RAM_GB}"
+# TUNA_ARGS    extra tuna options, word-split and appended to every tuna run,
+#              for instance "-p2 hash -gt 0" (every partition hashed, gzip
+#              inflation within -t), which is how the paper's Validation
+#              section and its hash-only tara figure were measured.
+: "${TUNA_ARGS:=}"
+read -r -a TUNA_EXTRA <<< "$TUNA_ARGS"
 
 : "${TIMEOUT_S:=21600}"      # 6 h per run, all tools
 
@@ -90,7 +106,7 @@ export LC_ALL=C LANG=C
 # ONLY_DATASETS space-separated subset of an experiment's datasets to run.
 #            Lets one experiment be split across invocations, for instance to
 #            give each dataset its own timeout.
-# ONLY_TOOLS space-separated subset of "tuna kmc fastk" to actually run.
+# ONLY_TOOLS space-separated subset of "tuna kmc fastk mkc" to actually run.
 # MAX_FILES  cap on how many files a dataset contributes, where the
 #            experiment iterates over files.
 : "${FORCE_M:=}"
@@ -166,6 +182,10 @@ bench_init() {
             [[ -n "${!v}" && ! -x "${!v}" ]] && { echo "[error] not executable: ${!v}"; err=1; }
         done
     fi
+    if [[ "$TOOLS_USED" == *mkc* ]]; then
+        [[ -z "$MKC" ]] && { echo "[error] MKC is not set (needed by $EXPERIMENT)"; err=1; }
+        [[ -n "$MKC" && ! -x "$MKC" ]] && { echo "[error] not executable: $MKC"; err=1; }
+    fi
     (( err )) && exit 1
 
     if ! mkdir -p "$ROOT" "$WORK" "$AUX" "$LINKS" 2>/dev/null; then
@@ -199,9 +219,12 @@ bench_init() {
     echo "[bench] tools      : $TOOLS_USED"
     [[ -n "$FORCE_M" ]] && echo "[bench] FORCE_M=$FORCE_M (needs a -DTUNA_ALL_M build)"
     [[ "$MAX_FILES" != 0 ]] && echo "[bench] MAX_FILES=$MAX_FILES"
-    echo "[bench] k=$K m=${FORCE_M:-auto} threads=$THREADS ram=${RAM_GB}GB timeout=${TIMEOUT_S}s (fastk ${FASTK_TIMEOUT_S}s)"
+    echo "[bench] k=$K m=${FORCE_M:-auto} threads=$THREADS ram=${RAM_GB}GB (tuna ${TUNA_RAM_GB}GB) timeout=${TIMEOUT_S}s (fastk ${FASTK_TIMEOUT_S}s)"
     local tbh; tbh=$(tuna_for_k "$K")
     echo "[bench] tuna       : $tbh ($(stat -c %y "$tbh" 2>/dev/null | cut -d. -f1))"
+    [[ -n "$TUNA_ARGS" ]] && echo "[bench] tuna args  : $TUNA_ARGS"
+    [[ "$TOOLS_USED" == *mkc* ]] && echo "[bench] mkc        : $MKC (-M ${MKC_M:-default})"
+    [[ -n "$MEASURE_DISK" ]] && echo "[bench] peak disk sampled every ${DU_INTERVAL}s"
     echo "[bench] output     : $CSV"
 }
 
@@ -375,7 +398,7 @@ run_tuna() {
         rm -rf "$WORK/t"; mkdir -p "$WORK/t"
         peak_disk_start "$WORK/t"
         /usr/bin/time -v -o "$tf" timeout "$TIMEOUT_S" \
-            "$tb" -k "$K" "${MFLAG[@]}" -t "$THREADS" -ram "$RAM_GB" -hp \
+            "$tb" -k "$K" "${MFLAG[@]}" -t "$THREADS" -ram "$TUNA_RAM_GB" -hp "${TUNA_EXTRA[@]}" \
             -w "$WORK/t/" "$input" "$out" >/dev/null 2>"$se"
         rc=$?; st=$(status_of "$rc"); pdisk=$(peak_disk_stop)
         if [[ -n "$KEEP_OUTPUT" && $mode == bin && $st == ok ]]; then
@@ -504,6 +527,73 @@ run_fastk() {
     fi
     rm -f "$db"* 2>/dev/null
     rm -f "$(dirname "$db")/.$(basename "$db")"* 2>/dev/null
+}
+
+# args: <dataset> <key> <label> <input>
+#   <input> as for run_tuna: "@/path/fof.list" or a single path. mkc takes its
+#   inputs on the command line, so they go through a farm of short symlinks:
+#   25000 full paths do not fit in one command line (ARG_MAX is 2 MiB).
+# The index size goes to $ROOT/${EXPERIMENT}_mkc_index_sizes.csv.
+run_mkc() {
+    tool_enabled mkc || return 0
+    local ds="$1" key="$2" label="$3" input="$4"
+    local tag tf se dt rc st wall rss cnt asm occ dis dump drc dst pdisk="" i=0 f ext
+    local need_bin=1 need_ascii=1
+    have_run "$ds" "$key" mkc bin   && need_bin=0
+    have_run "$ds" "$key" mkc ascii && need_ascii=0
+    mode_enabled ascii || need_ascii=0
+    mode_enabled bin   || need_bin=0
+    (( need_bin == 0 && need_ascii == 0 )) && { echo "    [mkc] already measured"; return; }
+
+    tag="${ds}_${key}_mkc"; tf="$AUX/$tag.time"; se="$AUX/$tag.stderr"; dt="$AUX/$tag.dumptime"
+    local links="$WORK/mkclinks" tmp="$WORK/mkctmp" idx="$WORK/out.mkc" args=()
+    rm -rf "$links" "$tmp" "$idx"; mkdir -p "$links" "$tmp"
+    if [[ "$input" == @* ]]; then
+        while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            i=$((i+1)); ext=${f##*/}; ext=${ext#*.}
+            ln -s "$f" "$links/$i.$ext"; args+=("$i.$ext")
+        done < "${input#@}"
+    else
+        ext=${input##*/}; ext=${ext#*.}; ln -s "$input" "$links/1.$ext"; args=("1.$ext")
+    fi
+    local mflag=(); [[ -n "$MKC_M" ]] && mflag=(-M "$MKC_M")
+    peak_disk_start "$tmp"
+    ( cd "$links" && /usr/bin/time -v -o "$tf" timeout "$TIMEOUT_S" \
+        "$MKC" build -k "$K" -t "$THREADS" "${mflag[@]}" -T "$tmp" -o "$idx" "${args[@]}" ) \
+        >/dev/null 2>"$se"
+    rc=$?; st=$(status_of "$rc"); pdisk=$(peak_disk_stop); rm -rf "$links" "$tmp"
+    if [[ $st != ok ]]; then
+        (( need_bin ))   && row "$ds,$key,$label,mkc,bin,,,,,,,,$st,$pdisk"
+        (( need_ascii )) && row "$ds,$key,$label,mkc,ascii,,,,,,,,$st,$pdisk"
+        echo "    [$st] mkc"; rm -f "$idx"; return
+    fi
+    wall=$(wall_of "$tf"); rss=$(rss_of "$tf")
+    cnt=$(grep -o 'count=[0-9.]*s' "$se" | tail -1 | tr -dc '0-9.')
+    asm=$(grep -o 'assemble=[0-9.]*s' "$se" | tail -1 | tr -dc '0-9.')
+    occ=$(grep -o 'occurrences=[0-9]*' "$se" | tail -1 | cut -d= -f2)
+    dis=$(grep -o 'distinct=[0-9]*' "$se" | tail -1 | cut -d= -f2)
+    local sizes="$ROOT/${EXPERIMENT}_mkc_index_sizes.csv"
+    [[ -f "$sizes" ]] || echo "dataset,key,index_bytes" > "$sizes"
+    echo "$ds,$key,$(stat -c %s "$idx")" >> "$sizes"
+    if (( need_bin )); then
+        row "$ds,$key,$label,mkc,bin,$wall,$rss,$cnt,$asm,,$dis,$occ,ok,$pdisk"
+        printf "    [mkc   %-5s] wall=%9ss  count=%9ss  assemble=%9ss  RSS=%8sMB\n" bin "$wall" "$cnt" "$asm" "$rss"
+    fi
+    if (( need_ascii )); then
+        /usr/bin/time -v -o "$dt" timeout "$TIMEOUT_S" "$MKC" dump "$idx" > "$WORK/out.tsv" 2>>"$se"
+        drc=$?; dst=$(status_of "$drc"); rm -f "$WORK/out.tsv"
+        if [[ $dst != ok ]]; then
+            row "$ds,$key,$label,mkc,ascii,,,,,,,,$dst,$pdisk"; echo "    [$dst] mkc dump"
+        else
+            dump=$(wall_of "$dt")
+            row "$ds,$key,$label,mkc,ascii,$(awk "BEGIN{printf \"%.3f\",$wall+$dump}"),$rss,$cnt,$asm,$dump,$dis,$occ,ok,$pdisk"
+        fi
+    fi
+    if [[ -n "$KEEP_OUTPUT" ]]; then
+        mkdir -p "$KEEP_OUTPUT"; mv -f "$idx" "$KEEP_OUTPUT/${ds}_${key}.mkc" 2>/dev/null
+    fi
+    rm -f "$idx"
 }
 
 bench_done() {

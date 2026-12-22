@@ -19,7 +19,7 @@
 # draws from a different fof in each pass, the per-file sample from the small
 # list and the collection from the pangenome one.
 #
-# Tools: tuna, KMC and FastK. FastK fails on a large share of these inputs
+# Tools: tuna, KMC, FastK and mkc. FastK fails on a large share of these inputs
 # (Tabex segfaults on the big ones), so expect fail rows rather than results
 # on human and tara; the bin measurement still stands where only ascii fails.
 #
@@ -57,7 +57,7 @@ COLLECTION=(
     "tara:$DATA_ROOT/dataset_metagenome_tara/fof.list:12:-fq"
 )
 
-bench_init all_datasets "tuna kmc fastk"
+bench_init all_datasets "tuna kmc fastk mkc"
 
 # --- pass 1: one file at a time --------------------------------------------
 if pass_enabled file; then
@@ -75,6 +75,7 @@ for spec in "${PERFILE[@]}"; do
         echo "  [$i] $(basename "$f")"
         run_tuna "$ds" "$i" "$(basename "$f")" "$f"
         run_kmc  "$ds" "$i" "$(basename "$f")" "$f" "$fmt"
+        run_mkc  "$ds" "$i" "$(basename "$f")" "$f"
         # FastK takes a fof of extension-safe symlinks, so build a one-entry
         # one for this file rather than handing it the path directly. Skipped
         # when FastK is not running, so a tuna-only pass leaves no symlinks.
@@ -113,6 +114,7 @@ for spec in "${COLLECTION[@]}"; do
     (( n < want )) && echo "  [note] asked for $want, $fof holds $n"
     run_tuna "$ds" all "$n" "@$sub"
     run_kmc  "$ds" all "$n" "@$sub" "$fmt"
+    run_mkc  "$ds" all "$n" "@$sub"
     if tool_enabled fastk; then
         fkf="$AUX/fastkfof_${ds}_all.list"; fastk_fof "$sub" "$n" "$fkf"
         run_fastk "$ds" all "$n" "$fkf"

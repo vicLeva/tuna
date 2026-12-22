@@ -69,6 +69,7 @@ err=0
 echo "[bench] experiment : nsweep"
 echo "[bench] k=$K m=${FORCE_M:-auto} threads=$THREADS ram=${RAM_GB}GB timeout=${TIMEOUT_S}s"
 echo "[bench] tuna       : $TUNA ($(stat -c %y "$TUNA" 2>/dev/null | cut -d. -f1))"
+[[ -n "$TUNA_ARGS" ]] && echo "[bench] tuna args  : $TUNA_ARGS"
 echo "[bench] timings    : $CSV"
 echo "[bench] table stats: $PCSV"
 
@@ -84,7 +85,7 @@ run_once() {
     local tag="${ds}_n${n}${dbg:+_dbg}"; local tf="$AUX/$tag.time" se="$AUX/$tag.stderr"
     rm -rf "$WORK/t"; mkdir -p "$WORK/t"
     /usr/bin/time -v -o "$tf" timeout "$TIMEOUT_S" \
-        "$TUNA" -k "$K" "${MFLAG[@]}" -t "$THREADS" -ram "$RAM_GB" $nopt -hp $dbg \
+        "$TUNA" -k "$K" "${MFLAG[@]}" -t "$THREADS" -ram "$RAM_GB" $nopt -hp $dbg "${TUNA_EXTRA[@]}" \
         -w "$WORK/t/" "@$fof" "$WORK/out.kff" >/dev/null 2>"$se"
     local rc=$?; ST=$(status_of "$rc")
     if [[ -n "$out" ]]; then

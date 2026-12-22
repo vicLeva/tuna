@@ -11,7 +11,9 @@
 # run_paper_suite.sh do that. A -DFIXED_K build only accepts its own k, so
 # export TUNA_K27 and TUNA_K31 when covering both.
 #
-# Tools: tuna, KMC, FastK.
+# Tools: tuna, KMC, FastK and mkc. mkc takes no memory budget (its -M is a
+# workspace size, MKC_M, left at its default), so it needs measuring once per k,
+# not once per budget: run_paper_suite.sh runs it at the first budget only.
 #
 # Output: $ROOT/big_data.csv   (key = number of input files)
 
@@ -26,7 +28,7 @@ DATASETS=(
     "human3:$DATA_ROOT/dataset_reads_human3/fof.list:-fq"
 )
 
-bench_init big_data "tuna kmc fastk"
+bench_init big_data "tuna kmc fastk mkc"
 
 for spec in "${DATASETS[@]}"; do
     IFS=: read -r ds fof fmt <<< "$spec"
@@ -39,6 +41,7 @@ for spec in "${DATASETS[@]}"; do
     run_tuna  "$ds" "$n" "" "@$fof"
     run_kmc   "$ds" "$n" "" "@$fof" "$fmt"
     run_fastk "$ds" "$n" "" "$fkf"
+    run_mkc   "$ds" "$n" "" "@$fof"
     rm -f "$fkf"
 done
 

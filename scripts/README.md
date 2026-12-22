@@ -12,16 +12,20 @@ along with the ad-hoc scripts that preceded this directory.
 | `fetch_data.sh` | nothing. Downloads the eight collections and writes the `fof.list` files the rest of the directory reads | — |
 | `run_paper_suite.sh` | **every experiment the paper reports, in one invocation.** Runs the big-data matrix over both k values and both budgets. | all of the below |
 | `bench_common.sh` | shared machinery: tool runners, timing, guards. Sourced, not run. | — |
-| `bench_all_datasets.sh` | one file at a time, then each collection whole, across five collections (tuna, KMC, FastK) | `fig:all_datasets` and `fig:all_datasets_full` |
-| `bench_big_data.sh` | the two large read sets, whole (tuna, KMC, FastK) | `tab:big_data` |
-| `bench_coverage_sweep.sh` | coverage 1x-100x on one read set (tuna, KMC) — **already run** | `fig:coverage` |
+| `bench_all_datasets.sh` | one file at a time, then each collection whole, across five collections (tuna, KMC, FastK, mkc) | `fig:all_datasets` and `fig:all_datasets_full`; with `-p2 hash`, the hashed-only Tara time |
+| `bench_big_data.sh` | the two large read sets, whole (tuna, KMC, FastK, mkc) | `tab:big_data` |
+| `bench_ecoli_sort_hash.sh` | 10 E. coli genomes one at a time, `-p2 sort` against `-p2 hash`, 3 rounds (tuna only) | the per-file remark that sorting and hashing cost the same on one genome |
+| `bench_coverage_sweep.sh` | coverage 1x-100x on one read set (tuna, KMC) | `fig:coverage` |
 | `bench_nsweep.sh` | partition count `-n` = 2^5..2^21: timings and table stats via `-dbg`, at every `n` (tuna only) | `fig:nsweep` |
 | `kmer_stats.sh` | count statistics from a kept KMC database | the per-collection columns of `tab:datasets` |
 | `smoke_test.sh` | nothing. Runs every experiment on tiny synthetic inputs to check the harness is wired up | — |
 
-`fig:overview` is a hand-drawn schematic and comes from no script. The figures
-themselves are built in the paper repository, not here: these scripts produce
-the CSVs it reads.
+| `figures/make_fig23.py` | nothing. Draws Fig. 2 and 3 from `coverage_sweep.csv`, `nsweep.csv`, `nsweep_parts.csv` | `fig:coverage`, `fig:nsweep` |
+| `figures/make_fig45.py` | nothing. Draws Fig. 4 and 5 from `all_datasets.csv` | `fig:all_datasets`, `fig:all_datasets_full` |
+| `figures/make_tab3.py` | nothing. Prints the LaTeX body of Tab. 3, and the ratios the text quotes, from the `big_data_k*_ram*` CSVs | `tab:big_data` |
+
+`fig:overview` is a hand-drawn schematic and comes from no script. See
+[Figures and Tab. 3](#figures-and-tab-3) for how to build the rest.
 
 ## Start here
 
@@ -123,10 +127,12 @@ export DATA_ROOT=/scratch/collections     # the tree fetch_data.sh built
 export TUNA=../build/tuna
 export KMC=.../kmc  KMC_DUMP=.../kmc_dump
 export FASTK=.../FastK  TABEX=.../Tabex
+export MKC=.../mkc                        # github.com/iczelia/mkc
+export TUNA_VALIDATION=../build_zlib/tuna # see "Settings the paper uses"
 
-bash run_paper_suite.sh                        # tuna only, the default
+bash run_paper_suite.sh                   # every tool, every experiment
 
-ONLY_TOOLS="tuna kmc fastk" bash run_paper_suite.sh   # measure the competitors too
+ONLY_TOOLS=tuna bash run_paper_suite.sh   # refresh tuna alone
 ```
 
 `ROOT` defaults to `$BENCH_HOME/results` and `DATA_ROOT` to `$BENCH_HOME/data`,
@@ -143,7 +149,9 @@ finished as many experiments as possible. Measured tuna-only cost of each:
 
 | step | wall time |
 |---|---|
+| `ecoli_sort_hash` | 3 min |
 | `all_datasets` | 0.2 h |
+| `tara_hash` | 5 min, into `$ROOT/tara_hash/` |
 | `coverage_sweep` | 1.6 h, plus building the replicated read files |
 | `big_data` | 4.0 h, four configurations |
 | `nsweep` | 47.0 h, two passes over 18 partition counts |
@@ -151,8 +159,9 @@ finished as many experiments as possible. Measured tuna-only cost of each:
 Stopping after a day leaves everything but `nsweep` done, and `nsweep` is
 worth starting only when the node is free for a while.
 
-It runs **tuna only** by default: KMC and FastK have not changed, so their rows
-are merged in from the previous set rather than measured again.
+It runs every tool by default (an empty `ONLY_TOOLS`). `ONLY_TOOLS=tuna`
+refreshes tuna alone, and the competitor rows are then merged in from an
+earlier set: the figure scripts take each tool's CSV separately for that.
 It writes `$ROOT/RUN_INFO.txt` recording m, the k values, the binaries and the
 commit, so a set of numbers can be traced back to how it was produced.
 
@@ -161,6 +170,37 @@ what a user gets and therefore what the paper measures, so every experiment is
 automatically on the same one. `FORCE_M` overrides it for a one-off and needs a
 `-DTUNA_ALL_M=ON` build.
 
+### Settings the paper uses
+
+These are the driver's defaults, so a plain `run_paper_suite.sh` reproduces
+them. A script run on its own does not apply them.
+
+- **Memory.** In `all_datasets` and `tara_hash`, tuna runs under 8 GB
+  (`TUNA_RAM_MAIN`, passed as `TUNA_RAM_GB`) and its competitors under 256 GB
+  (`RAM_MAIN`, passed as `RAM_GB`). In `big_data` every tool gets the same
+  budget, which is what the table compares.
+- **Validation section.** `coverage_sweep` and `nsweep` measure algorithm H
+  alone, every partition hashed and gzip inflation within `-t`
+  (`TUNA_VALIDATION_ARGS="-p2 hash -gt 0"`), on a build with plain zlib:
+
+  ```bash
+  cmake -S .. -B ../build_zlib -DCMAKE_BUILD_TYPE=Release -DTUNA_USE_ISAL=OFF
+  cmake --build ../build_zlib --target tuna -j$(nproc)
+  export TUNA_VALIDATION=$PWD/../build_zlib/tuna
+  ```
+
+  Without `TUNA_VALIDATION` these two steps run on the main binary.
+- **Tara, hashed only.** `tara_hash` counts the Tara collection again with
+  `TARA_HASH_ARGS="-p2 hash -gt 0"`, into `$ROOT/tara_hash/all_datasets.csv`.
+- **Everything else** runs tuna as a user gets it: no `-p2`, no `-gt`, so
+  phase 2 picks sort or hash per partition and gzipped FASTQ gets `-t/2` extra
+  inflate threads.
+- **Disk.** `MEASURE_DISK=1`, so `peak_disk_mb` is filled for every tool (the
+  last column of Tab. 3). `MEASURE_DISK=` turns it off.
+- **mkc** has no memory budget (its `-M`, `MKC_M`, sizes a workspace and is
+  left at its default, 6400 MiB). In `big_data` it runs at the first budget of
+  `BIG_BUDGETS` only, once per k.
+
 The individual scripts still run standalone and in any order:
 
 ```bash
@@ -168,6 +208,7 @@ bash bench_all_datasets.sh
 bash bench_big_data.sh           # one (k, budget); the driver covers all four
 bash bench_nsweep.sh
 bash bench_coverage_sweep.sh
+bash bench_ecoli_sort_hash.sh
 ```
 
 ### Use a plain build
@@ -222,16 +263,19 @@ Results land in `$ROOT`, one CSV per experiment.
 | `DATA_ROOT` | root of the input tree ([Input data](#input-data)) |
 | `TUNA`, `TUNA_K<k>` | tuna binary, optionally one per k ([One tuna binary per k](#one-tuna-binary-per-k)) |
 | `K`, `THREADS`, `RAM_GB` | the configuration passed to every tool |
+| `TUNA_RAM_GB` | tuna's own `-ram` when it must differ from `RAM_GB` (default `RAM_GB`) |
+| `TUNA_ARGS` | extra tuna options appended to every tuna run, e.g. `-p2 hash -gt 0` |
+| `MKC`, `MKC_M` | mkc binary, and its `-M` workspace in MiB (default: mkc's own) |
 | `TIMEOUT_S`, `FASTK_TIMEOUT_S` | per-run limits, 6 h and 2 h |
-| `ONLY_TOOLS` | subset of `tuna kmc fastk` |
+| `ONLY_TOOLS` | subset of `tuna kmc fastk mkc` |
 | `ONLY_MODES` | subset of `bin ascii` |
 | `ONLY_DATASETS` | subset of one experiment's datasets |
 | `MAX_FILES` | cap on files per dataset |
 | `FORCE_M` | pass an explicit `-m` instead of letting tuna derive it from k. Needs a `-DTUNA_ALL_M=ON` build |
 | `KEEP_OUTPUT` | preserve binary results ([Keeping outputs](#keeping-outputs)) |
 | `KMC_TOOLS` | enables the per-input k-mer statistics |
-| `MEASURE_DISK` | sample peak scratch size into `peak_disk_mb`, off by default |
-| `ONLY_EXPES`, `BIG_KS`, `BIG_BUDGETS`, `K_MAIN`, `RAM_MAIN` | driver only |
+| `MEASURE_DISK` | sample peak scratch size into `peak_disk_mb`; off in the scripts, on in the driver |
+| `ONLY_EXPES`, `BIG_KS`, `BIG_BUDGETS`, `K_MAIN`, `RAM_MAIN`, `TUNA_RAM_MAIN`, `TUNA_VALIDATION`, `TUNA_VALIDATION_ARGS`, `TARA_HASH_ARGS` | driver only ([Settings the paper uses](#settings-the-paper-uses)) |
 
 ## k-mer statistics
 
@@ -284,7 +328,7 @@ Timings are only comparable within a mode.
 
 | mode | meaning |
 |---|---|
-| `bin` | the tool's own binary output: tuna KFF, KMC `.kmc_pre`/`.kmc_suf`, FastK `.ktab` |
+| `bin` | the tool's own binary output: tuna KFF, KMC `.kmc_pre`/`.kmc_suf`, FastK `.ktab`, the mkc index |
 | `ascii` | a plain-text k-mer/count table |
 
 The tools reach ASCII differently, which is why they are timed differently:
@@ -294,8 +338,10 @@ The tools reach ASCII differently, which is why they are timed differently:
 - **KMC** writes a binary DB and `kmc_dump` converts it: one KMC run plus a
   separately timed dump, `ascii_wall = kmc + dump`.
 - **FastK** writes a `.ktab` and `Tabex -A` converts it: same shape as KMC.
+- **mkc** builds its queryable index and `mkc dump` converts it: same shape
+  again. The index size goes to `<experiment>_mkc_index_sizes.csv`.
 
-So `dump_s` holds the conversion step alone for KMC and FastK, and is empty for
+So `dump_s` holds the conversion step alone for KMC, FastK and mkc, and is empty for
 tuna, where the equivalent quantity is the difference between its two runs.
 
 There is deliberately no count-only mode: two measurements per tool are enough
@@ -305,17 +351,38 @@ to isolate the price of ASCII, and a third would add ~50 % machine time.
 
 ```
 dataset,key,label,tool,mode,wall_s,rss_mb,phase1_s,phase2_s,dump_s,
-unique_kmers,total_kmers,status
+unique_kmers,total_kmers,status,peak_disk_mb
 ```
 
 - `key` — the experiment's independent variable: file index (`all_datasets`)
   or number of input files (`big_data`).
 - `label` — free text: the file name in `all_datasets`, empty elsewhere.
 - `phase1_s` / `phase2_s` — tuna's own phases; KMC's 1st/2nd stage; empty for
-  FastK, which reports no equivalent breakdown.
+  FastK, which reports no equivalent breakdown; mkc's `count=` and `assemble=`
+  stages, which are not phases 1 and 2 in tuna's sense (the paper writes n/a).
 - `status` — `ok`, `fail`, or `timeout`.
+- `peak_disk_mb` — peak size of the tool's own scratch directory, sampled
+  every `DU_INTERVAL` s when `MEASURE_DISK` is set; empty otherwise.
 
 Empty means *not measured*, never zero.
+
+## Figures and Tab. 3
+
+From the `ROOT` of a suite run (matplotlib needed):
+
+```bash
+python3 figures/make_fig23.py --root $ROOT --out-cov fig2_coverage.pdf --out-nsweep fig3_nsweep.pdf
+python3 figures/make_fig45.py --root $ROOT --out-per-file fig4_per_file.pdf --out-collection fig5_whole_collection.pdf
+python3 figures/make_tab3.py  --root $ROOT > tab3_rows.tex     # ratios on stderr
+```
+
+After a tuna-only refresh, point each tool at the CSV that holds it:
+`make_fig23.py --cov-tuna ... --cov-kmc ...`, `make_fig45.py --tuna-csv ...
+--competitors-csv ... --mkc-csv ...`. `make_tab3.py` reads
+`$ROOT/big_data_k<k>_ram<budget>/big_data.csv`, so merge rows into those
+files first. The hashed-only Tara time is the `wall_s` of
+`$ROOT/tara_hash/all_datasets.csv`, and the E. coli Phase 2 means are printed
+by `bench_ecoli_sort_hash.sh` itself.
 
 ## Failure handling
 

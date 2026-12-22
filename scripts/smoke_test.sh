@@ -15,7 +15,7 @@
 #   TUNA=../build/tuna bash smoke_test.sh
 #
 #   TUNA        tuna binary to exercise                        (required)
-#   KMC KMC_DUMP, FASTK TABEX                                  (optional)
+#   KMC KMC_DUMP, FASTK TABEX, MKC                             (optional)
 #               set these to smoke-test the competitor paths too. Left unset,
 #               only tuna runs, which is enough to validate the harness.
 #   SMOKE_HOME  where to build the fake tree and write results
@@ -45,6 +45,7 @@ TUNA="$(cd "$(dirname "$TUNA")" && pwd)/$(basename "$TUNA")"
 TOOLS=tuna
 [[ -n "${KMC:-}" && -n "${KMC_DUMP:-}" ]] && TOOLS="$TOOLS kmc"
 [[ -n "${FASTK:-}" && -n "${TABEX:-}" ]] && TOOLS="$TOOLS fastk"
+[[ -n "${MKC:-}" ]] && TOOLS="$TOOLS mkc"
 
 DATA="$SMOKE_HOME/data"
 OUT="$SMOKE_HOME/results"
@@ -132,9 +133,10 @@ echo ""
 
 # --- run every experiment on a cut-down grid -------------------------------
 common=(ROOT="$OUT" DATA_ROOT="$DATA" TUNA="$TUNA" ONLY_TOOLS="$TOOLS"
-        K=31 THREADS=2 RAM_GB=1 TIMEOUT_S=180 FASTK_TIMEOUT_S=180 MAX_FILES=2)
+        K=31 THREADS=2 RAM_GB=2 TIMEOUT_S=180 FASTK_TIMEOUT_S=180 MAX_FILES=2)
 [[ -n "${KMC:-}" ]] && common+=(KMC="$KMC" KMC_DUMP="$KMC_DUMP")
 [[ -n "${FASTK:-}" ]] && common+=(FASTK="$FASTK" TABEX="$TABEX")
+[[ -n "${MKC:-}" ]] && common+=(MKC="$MKC")
 
 declare -a FAILED=()
 run_one() {  # args: <label> <script> [extra env ...]
@@ -149,9 +151,10 @@ run_one() {  # args: <label> <script> [extra env ...]
     fi
 }
 
-run_one all_datasets bench_all_datasets.sh
+run_one all_datasets bench_all_datasets.sh MEASURE_DISK=1 DU_INTERVAL=1 TUNA_RAM_GB=1
 run_one big_data     bench_big_data.sh
-run_one nsweep       bench_nsweep.sh NS="16 32" DBG_NS=""
+run_one nsweep       bench_nsweep.sh NS="16 32" DBG_NS="" TUNA_ARGS="-p2 hash -gt 0"
+run_one ecoli_sort_hash bench_ecoli_sort_hash.sh N_FILES=2 ROUNDS=1
 
 echo ""
 echo "[smoke] checking the CSVs"
@@ -190,6 +193,7 @@ check_csv() {  # args: <csv name> <min data rows>
 check_csv all_datasets.csv 8
 check_csv big_data.csv 2
 check_csv nsweep.csv 4
+check_csv ecoli_sort_hash.csv 4
 
 # The counts themselves must agree across partition counts: n changes how
 # superkmers are cut, never which k-mers exist. A mismatch here is a real bug

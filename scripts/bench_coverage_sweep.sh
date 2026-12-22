@@ -80,6 +80,10 @@ K=${K:-31}
 : "${FORCE_M:=}"
 MFLAG=()
 [[ -n "$FORCE_M" ]] && MFLAG=(-m "$FORCE_M")
+# TUNA_ARGS: extra tuna options, as in bench_common.sh. The paper's Fig. 2
+# measures every partition hashed: TUNA_ARGS="-p2 hash -gt 0".
+: "${TUNA_ARGS:=}"
+read -r -a TUNA_EXTRA <<< "$TUNA_ARGS"
 THREADS=${THREADS:-8}
 RAM_GB=${RAM_GB:-256}
 STOP_BYTES=${STOP_BYTES:-$((500 * 1024 * 1024 * 1024))}
@@ -185,6 +189,7 @@ fi
 echo "[bench] coverage sweep - k=$K m=${FORCE_M:-auto} t=$THREADS ram=${RAM_GB}GB"
 echo "[bench] source : $SRC ($(du -h "$SRC" | cut -f1), ~${SRC_COV}x)"
 echo "[bench] tuna   : $TUNA  ($(stat -c %y "$TUNA" 2>/dev/null | cut -d. -f1))"
+[[ -n "$TUNA_ARGS" ]] && echo "[bench] tuna args: $TUNA_ARGS"
 echo "[bench] kmc    : $KMC"
 echo "[bench] output : $CSV"
 
@@ -375,7 +380,7 @@ run_one() {
         # and not the output sitting beside it in $WORK.
         rm -rf "$WORK/t"; mkdir -p "$WORK/t"
         peak_disk_start "$WORK/t"
-        /usr/bin/time -v -o "$tf" "$TUNA" -k $K "${MFLAG[@]}" -t $THREADS -ram $RAM_GB -hp \
+        /usr/bin/time -v -o "$tf" "$TUNA" -k $K "${MFLAG[@]}" -t $THREADS -ram $RAM_GB -hp "${TUNA_EXTRA[@]}" \
             -w "$WORK/t/" "$f" "$out" >/dev/null 2>"$se"
         rc=$?; pdisk=$(peak_disk_stop); rm -f "$out"; rm -rf "$WORK/t"
         if [[ $rc -ne 0 ]]; then row "$cov,${FORCE_M:-auto},$fb,tuna,$mode,,,,,,,,fail,$pdisk"; echo "    [FAIL] tuna $mode"; return; fi
